@@ -559,8 +559,11 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	seedHeavyPerfSuper(t, sp, 15, 220, 60)
 
 	sv := srv.superStateWithLive(nil)
-	if len(sv.EndedWorkerIndex) != 205 {
-		t.Fatalf("EndedWorkerIndex len = %d, want 205", len(sv.EndedWorkerIndex))
+	if len(sv.EndedWorkerIndex) != superDefaultEndedWorkerIndexCap {
+		t.Fatalf("EndedWorkerIndex len = %d, want %d (capped from 205 omitted)", len(sv.EndedWorkerIndex), superDefaultEndedWorkerIndexCap)
+	}
+	if sv.EndedWorkersOmitted != 205 {
+		t.Fatalf("EndedWorkersOmitted = %d, want 205", sv.EndedWorkersOmitted)
 	}
 	wantFull, err := json.Marshal(sv)
 	if err != nil {
@@ -574,8 +577,8 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	if !bytes.Equal(fullJSON, wantFull) {
 		t.Fatalf("marshalSuperViewWithSlim fullJSON mismatch vs json.Marshal(sv): got %dB want %dB", len(fullJSON), len(wantFull))
 	}
-	if idxHash == "" || res.hashes.topics == "" || len(slimJSON) >= len(fullJSON)-40*1024 {
-		t.Fatalf("expected >=40 KiB slimming: full=%dB slim=%dB hashes=%+v", len(fullJSON), len(slimJSON), res.hashes)
+	if idxHash == "" || res.hashes.topics == "" || len(slimJSON) >= len(fullJSON)-20*1024 {
+		t.Fatalf("expected >=20 KiB slimming: full=%dB slim=%dB hashes=%+v", len(fullJSON), len(slimJSON), res.hashes)
 	}
 	t.Logf("SSE single-frame slimming: full=%d B (%.1f KiB) -> slim=%d B (%.1f KiB), saved=%d B (-%.1f%%)",
 		len(fullJSON), float64(len(fullJSON))/1024,
@@ -596,7 +599,7 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	frames, cancel := startSSETestReader(t, ts.URL+"/api/super/events", "tok")
 	defer cancel()
 
-	// Frame 1 (cold connect): MUST include full ended_worker_index (205 entries).
+	// Frame 1 (cold connect): MUST include full capped ended_worker_index (120 entries).
 	f1 := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool {
 		return f.event == "super"
 	}, "initial full super SSE frame")
@@ -604,8 +607,8 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	if err := json.Unmarshal([]byte(f1.data), &v1); err != nil {
 		t.Fatalf("unmarshal f1: %v", err)
 	}
-	if len(v1.EndedWorkerIndex) != 205 || v1.EndedWorkerIndexUnchanged {
-		t.Fatalf("f1 expected 205 EndedWorkerIndex and unchanged=false, got len=%d unchanged=%v", len(v1.EndedWorkerIndex), v1.EndedWorkerIndexUnchanged)
+	if len(v1.EndedWorkerIndex) != superDefaultEndedWorkerIndexCap || v1.EndedWorkerIndexUnchanged {
+		t.Fatalf("f1 expected %d EndedWorkerIndex and unchanged=false, got len=%d unchanged=%v", superDefaultEndedWorkerIndexCap, len(v1.EndedWorkerIndex), v1.EndedWorkerIndexUnchanged)
 	}
 
 	// Frame 2: burst 10 rapid worker status flips within <800ms -> coalesced into 1 trailing SLIM frame!
@@ -627,8 +630,8 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	if !v2.EndedWorkerIndexUnchanged || len(v2.EndedWorkerIndex) != 0 {
 		t.Fatalf("f2 expected slim frame (unchanged=true, len=0), got unchanged=%v len=%d", v2.EndedWorkerIndexUnchanged, len(v2.EndedWorkerIndex))
 	}
-	if len(f2.data) >= len(f1.data)-40*1024 {
-		t.Fatalf("expected f2 slim payload to drop >=40 KiB: f1=%dB f2=%dB", len(f1.data), len(f2.data))
+	if len(f2.data) >= len(f1.data)-20*1024 {
+		t.Fatalf("expected f2 slim payload to drop >=20 KiB: f1=%dB f2=%dB", len(f1.data), len(f2.data))
 	}
 	burstBuilds := bc.superBuilds.Load() - buildsBeforeBurst
 	if burstBuilds > 2 {
@@ -666,9 +669,9 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 		t.Fatalf("f3 expected slim frame when archive unchanged: unchanged=%v len=%d", v3.EndedWorkerIndexUnchanged, len(v3.EndedWorkerIndex))
 	}
 
-	// Frame 4: New ended worker changes ended_worker_index -> MUST push FULL updated index!
+	// Frame 4: New ended worker within the top-120 window changes ended_worker_index -> MUST push FULL updated index!
 	sp.mu.Lock()
-	endedAt := sp.now().Add(-10 * time.Hour)
+	endedAt := sp.now().Add(-20 * time.Minute)
 	sp.st.Workers["wk-ended-new-archive"] = &Worker{
 		Name: "wk-ended-new-archive", Label: "Fresh Archive", Kind: "claude",
 		Status: "done", Ended: true, Session: "sess-fresh-archive",
@@ -683,8 +686,8 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	if err := json.Unmarshal([]byte(f4.data), &v4); err != nil {
 		t.Fatalf("unmarshal f4: %v", err)
 	}
-	if v4.EndedWorkerIndexUnchanged || len(v4.EndedWorkerIndex) != 206 {
-		t.Fatalf("f4 expected full updated index (len=206, unchanged=false), got len=%d unchanged=%v", len(v4.EndedWorkerIndex), v4.EndedWorkerIndexUnchanged)
+	if v4.EndedWorkerIndexUnchanged || len(v4.EndedWorkerIndex) != superDefaultEndedWorkerIndexCap {
+		t.Fatalf("f4 expected full updated index (len=%d, unchanged=false), got len=%d unchanged=%v", superDefaultEndedWorkerIndexCap, len(v4.EndedWorkerIndex), v4.EndedWorkerIndexUnchanged)
 	}
 
 	// Frame 5: Client connecting with ?super_etag matching latest full ETag skips initial push,

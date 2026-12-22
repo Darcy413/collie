@@ -518,11 +518,16 @@ func TestStaticVersionedImmutableCacheAndPluginIDCache(t *testing.T) {
 		`href="/icon.svg?v=` + buildHash + `"`,
 		`src="/app.js?v=` + buildHash + `"`,
 		`src="/i18n.js?v=` + buildHash + `"`,
-		`href="/custom.css"`,
 	} {
 		if !strings.Contains(htmlBody, want) {
 			t.Fatalf("GET / HTML missing %q", want)
 		}
+	}
+	if strings.Contains(htmlBody, `href="/custom.css"`) {
+		t.Fatalf("GET / HTML must omit /custom.css when no custom stylesheet exists")
+	}
+	if strings.Contains(htmlBody, `href="/quota.css`) || strings.Contains(htmlBody, `src="/quota.js`) {
+		t.Fatalf("GET / HTML must lazy-load quota.css and quota.js on demand")
 	}
 
 	// 2) Versioned ?v=<buildHash> returns immutable; unversioned or mismatched ?v= returns no-cache.

@@ -435,13 +435,7 @@ func endedWorkerIndexEqual(a, b []EndedWorkerIndexEntry) bool {
 		return false
 	}
 	for i := range a {
-		x, y := &a[i], &b[i]
-		if x.Name != y.Name || x.Label != y.Label || x.Kind != y.Kind ||
-			x.Machine != y.Machine || x.Status != y.Status ||
-			x.Ended != y.Ended || x.Stopped != y.Stopped || x.Aborted != y.Aborted ||
-			x.Session != y.Session || x.SessionKey != y.SessionKey ||
-			x.CreatedBy != y.CreatedBy || x.Topic != y.Topic ||
-			!x.CreatedAt.Equal(y.CreatedAt) || !x.EndedAt.Equal(y.EndedAt) {
+		if a[i] != b[i] {
 			return false
 		}
 	}

@@ -580,7 +580,7 @@ func (s *Server) webBuild() string {
 	}
 	webBuildOnce.Do(func() {
 		h := sha256.New()
-		for _, p := range []string{"index.html", "i18n.js", "cache.js", "app.js", "app-panels.js", "app-thread.js", "app.css", "quota.js", "quota.css", "share-card.js", "share-card.css"} {
+		for _, p := range []string{"index.html", "i18n.js", "cache.js", "app.js", "app-panels.js", "app-thread.js", "app-worker.js", "app-viewer.js", "app.css", "quota.js", "quota.css", "share-card.js", "share-card.css"} {
 			b, _ := fs.ReadFile(s.web, p)
 			h.Write(b)
 		}
@@ -2187,6 +2187,7 @@ func init() {
 }
 
 type staticAsset struct {
+	raw          []byte
 	gz           []byte
 	hash         string
 	etag         string
@@ -2326,14 +2327,7 @@ func (s *Server) static() http.Handler {
 	// Content-Encoding with distinct ETags for compressed vs raw responses.
 	var cache sync.Map
 	buildHash := web.AssetBuildHash(s.web)
-	loadAsset := func(p string) *staticAsset {
-		if v, ok := cache.Load(p); ok {
-			return v.(*staticAsset)
-		}
-		b, err := fs.ReadFile(s.web, p)
-		if err != nil {
-			return nil
-		}
+	buildAsset := func(p string, b []byte, keepRaw bool) *staticAsset {
 		sum := sha256.Sum256(b)
 		base := hex.EncodeToString(sum[:8])
 		ct := mime.TypeByExtension(path.Ext(p))
@@ -2347,6 +2341,9 @@ func (s *Server) static() http.Handler {
 			contentType:  ct,
 			compressible: isCompressibleStatic(p),
 		}
+		if keepRaw {
+			a.raw = b
+		}
 		if a.compressible && len(b) > 0 {
 			var buf bytes.Buffer
 			zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
@@ -2358,7 +2355,45 @@ func (s *Server) static() http.Handler {
 				}
 			}
 		}
+		return a
+	}
+	loadAsset := func(p string) *staticAsset {
+		if v, ok := cache.Load(p); ok {
+			return v.(*staticAsset)
+		}
+		b, err := fs.ReadFile(s.web, p)
+		if err != nil {
+			return nil
+		}
+		a := buildAsset(p, b, false)
 		actual, _ := cache.LoadOrStore(p, a)
+		return actual.(*staticAsset)
+	}
+	loadIndexWithCustomCSS := func() *staticAsset {
+		const key = "index.html+custom"
+		if v, ok := cache.Load(key); ok {
+			return v.(*staticAsset)
+		}
+		b, err := fs.ReadFile(s.web, "index.html")
+		if err != nil {
+			return nil
+		}
+		if !bytes.Contains(b, []byte("/custom.css")) {
+			headClose := []byte("</head>")
+			if idx := bytes.Index(b, headClose); idx >= 0 {
+				var buf bytes.Buffer
+				buf.Grow(len(b) + len(customCSSLinkTag) + 1)
+				buf.Write(b[:idx])
+				buf.WriteString(customCSSLinkTag)
+				buf.WriteByte('\n')
+				buf.Write(b[idx:])
+				b = buf.Bytes()
+			} else {
+				b = append(append([]byte(nil), b...), []byte(customCSSLinkTag)...)
+			}
+		}
+		a := buildAsset("index.html", b, true)
+		actual, _ := cache.LoadOrStore(key, a)
 		return actual.(*staticAsset)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2369,7 +2404,13 @@ func (s *Server) static() http.Handler {
 		if p == "manifest.webmanifest" && s.serveDynamicManifest(w, r) {
 			return
 		}
-		if a := loadAsset(p); a != nil {
+		var a *staticAsset
+		if p == "index.html" && s.hasCustomCSS() {
+			a = loadIndexWithCustomCSS()
+		} else {
+			a = loadAsset(p)
+		}
+		if a != nil {
 			if a.compressible {
 				w.Header().Add("Vary", "Accept-Encoding")
 			}
@@ -2400,6 +2441,15 @@ func (s *Server) static() http.Handler {
 				}
 				return
 			}
+			if len(a.raw) > 0 {
+				w.Header().Set("Content-Type", a.contentType)
+				w.Header().Set("Content-Length", strconv.Itoa(len(a.raw)))
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(a.raw)
+				}
+				return
+			}
 		}
 		files.ServeHTTP(w, r)
 	})
@@ -2427,10 +2477,10 @@ func cors(h http.Handler) http.Handler {
 			hd := w.Header()
 			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			hd.Add("Vary", "Origin")
-			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-Collie-Auth, X-File-Kind, X-File-Size, X-File-Path, X-Collie-Resolved-Path, Content-Disposition, Content-Range, Accept-Ranges")
+			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-Collie-Auth, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-Thumb-Mime, X-Image-Width, X-Image-Height, X-Collie-Resolved-Path, ETag, Content-Disposition, Content-Range, Accept-Ranges")
 			if r.Method == http.MethodOptions {
 				hd.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, DELETE")
-				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range")
+				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, If-None-Match")
 				hd.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return

@@ -24,8 +24,12 @@ const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static CSS & demo sync contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -192,8 +196,11 @@ function stepRaf(dtMs) {
 }
 
 const marker = "  boot();\n})();";
-const hook = "  globalThis.__test = { setView: (v) => { view = v; }, setSideCollapsed, setDrawerWide: (v) => { drawerWide = !!v; }, setLastDrawerW: (w) => { _lastDrawerW = w; }, setActiveWorker: (k) => { activeWorkerKey = k; }, unifiedDrawerW, isLayoutGliding };\n})();";
+const hook = "  globalThis.__test = { setView: (v) => { view = v; }, setSideCollapsed, setDrawerWide: (v) => { drawerWide = !!v; }, setLastDrawerW: (w) => { _lastDrawerW = w; }, setActiveWorker: (k) => { activeWorkerKey = k; }, unifiedDrawerW, isLayoutGliding, mountAppWorkerIfRegistered };\n})();";
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+ctx.__test.mountAppWorkerIfRegistered();
 const T = ctx.__test;
 T.setView("collie");
 

@@ -23,10 +23,13 @@ const assert = require("assert/strict");
 const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
+const _workerSrc = bundle.readWebAppWorkerJS();
+const _viewerSrc = bundle.readWebAppViewerJS();
+const _allAppSrc = bundle.readWebAllAppJS();
 const threadSrc = bundle.readWebAppThreadJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 
 // ─── 1. Static CSS & JS + Demo Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -70,7 +73,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + " must never introduce backdrop-filter on .side-drawer",
   );
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("Math.round(avail * 0.50)"), name + " drawerWideW must compute 50:50 remaining-space width");
   assert.ok(src.includes("function captureDrawerResizeSnapshot("), name + " must capture pre-write resize snapshot for 0 forced reflows");
   assert.ok(!src.includes("function syncWdStartupStage("), name + " must remove syncWdStartupStage (#t24504)");
@@ -302,6 +305,8 @@ function createEnv({ width = 1440, height = 900, sideW = 300, reducedMotion = fa
   ].join("\n");
   ctx.__toasts = [];
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
   vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
   function stepRaf(dtMs) {

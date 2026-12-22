@@ -179,8 +179,10 @@ const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const bundle = require("./scripts/web-bundle.cjs");
 const webAppSrc = bundle.readWebAppJS();
 const webThreadSrc = bundle.readWebAppThreadJS();
+const webWorkerSrc = bundle.readWebAppWorkerJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const demoThreadSrc = fs.readFileSync("docs/demo/app-thread.js", "utf8");
+const demoWorkerSrc = fs.readFileSync("docs/demo/app-worker.js", "utf8");
 const webCssSrc = bundle.readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const webHtmlSrc = fs.readFileSync("web/index.html", "utf8");
@@ -571,8 +573,8 @@ function createHarness(bundlePath, src) {
     marker,
     "  globalThis.__test = {"
     + " friendlyModelDisplay, friendlyCatalogModelName, renderEngineModelBadge, engineGlyph, engineDisplayName,"
-    + " computeWorkerThreadMap, syncWorkerDrawerMeta, openWorkerDrawer, closeWorkerDrawer,"
-    + " syncWdLinkedTopics, isWdTopicMenuOpen, closeWdTopicMenu,"
+    + " computeWorkerThreadMap, syncWorkerDrawerMeta, openWorkerDrawer, closeWorkerDrawer, mountAppWorkerIfRegistered,"
+    + " closeWdTopicMenu,"
     + " itemSpec, renderHistHead, renderSessions, renderHead, renderCollieHead,"
     + " setState: (s) => { state = { agents: [], shells: [], machines: [], ...s }; },"
     + " setSup: (s) => { sup = normSup(s); },"
@@ -582,13 +584,22 @@ function createHarness(bundlePath, src) {
     + " setView: (v) => { view = v; },"
     + " setCurrent: (id) => { current = id; },"
     + " getActiveThreadRoot: () => activeThreadRoot,"
-    + " getActiveWorkerKey: () => activeWorkerKey,"
-    + " getWdLinkedThreads: () => wdLinkedThreads"
+    + " getActiveWorkerKey: () => activeWorkerKey"
     + " };\n})();",
   );
   topicFixture.install(ctx);
   vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: bundlePath });
   vm.runInNewContext(bundlePath.startsWith("docs/demo") ? demoThreadSrc : webThreadSrc, ctx, { filename: bundlePath + ":thread" });
+  const wSrc = bundlePath.startsWith("docs/demo") ? demoWorkerSrc : webWorkerSrc;
+  vm.runInNewContext(
+    wSrc.replace(
+      "  return __workerExport;\n};",
+      "  Object.assign(globalThis.__test, { syncWdLinkedTopics, isWdTopicMenuOpen, getWdLinkedThreads: () => wdLinkedThreads });\n  return __workerExport;\n};"
+    ),
+    ctx,
+    { filename: bundlePath + ":worker" }
+  );
+  ctx.__test.mountAppWorkerIfRegistered();
   return { T: ctx.__test, I: ctx.CollieI18n, getEl, doc, copiedTexts, getFocused: () => focusedEl };
 }
 

@@ -2171,6 +2171,7 @@
     }
   }
   function closeFilePane(opts = {}) {
+    if (typeof cancelPendingLazyFileOpen === "function") cancelPendingLazyFileOpen();
     const appEl = $("#app");
     const hadFile = !!appEl?.classList?.contains("has-file");
     const wasOpen = hadFile || (!!pane && !pane.hidden);

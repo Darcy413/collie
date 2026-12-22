@@ -14,10 +14,14 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 // ─── 1. Static CSS & Sync Contracts ───
@@ -215,6 +219,8 @@ const expose = [
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__dw;
 
 // ─── 2a. Clear 50:50 remaining-space width separation across 1281 / 1440 / 1600 / 1920 desktop viewports (#t24295) ───

@@ -14,10 +14,14 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 assert.equal(demoI18nSrc, i18nSrc, "docs/demo/i18n.js must stay synced with web/i18n.js");
@@ -53,7 +57,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + " .wd-task-fold-head must match the same frameless paper-light row grammar");
 }
 
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const fn of [
     "function applyWdRevealStagger(",
     "function markStreamBlockEntering(",
@@ -256,6 +260,8 @@ function createEnv(opts = {}) {
     "})();",
   ].join("\n");
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 
   const advance = (ms) => {
     const target = nowMs + ms;

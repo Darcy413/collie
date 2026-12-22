@@ -416,8 +416,8 @@ async function runSuite(label, appSrc) {
     "    renderNotebook, syncNotebookVisibility, setNotesExpanded,",
     "    getMode: () => sidePaneActiveMode,",
     "    getNotesExpanded: () => notesExpanded,",
-    "    origOpenFile: __origOpenFile,",
-    "    findMarkdownAnchorTarget, applyFileAnchor, pulseMarkdownAnchor, md,",
+    "    origOpenFile: __origOpenFile, mountAppViewerIfRegistered,",
+    "    md,",
     "    setFvCur: (c) => { fvCur = c; },",
     "    getFvCur: () => fvCur,",
     "    getFileSeq: () => fileSeq,",
@@ -426,6 +426,19 @@ async function runSuite(label, appSrc) {
   ].join("\n");
   assert.ok(appSrc.includes(marker), label + ": expected boot marker");
   vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: label });
+  const viewerFile = label.startsWith("docs/demo")
+    ? path.join(rootDir, "docs", "demo", "app-viewer.js")
+    : path.join(rootDir, "web", "app-viewer.js");
+  const viewerSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAsset(viewerFile);
+  vm.runInContext(
+    viewerSrc.replace(
+      "  return __viewerExport;\n};",
+      "  Object.assign(globalThis.__test, { findMarkdownAnchorTarget, applyFileAnchor, pulseMarkdownAnchor });\n  return __viewerExport;\n};"
+    ),
+    ctx,
+    { filename: label + ":viewer" }
+  );
+  ctx.__test.mountAppViewerIfRegistered();
   const T = ctx.__test;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");

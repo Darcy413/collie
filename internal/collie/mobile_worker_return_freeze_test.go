@@ -15,11 +15,15 @@ const assert = require("assert/strict");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const quotaJsSrc = fs.readFileSync("web/quota.js", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 const demoQuotaJsSrc = fs.readFileSync("docs/demo/quota.js", "utf8");
 
 // ─── 1. Static HTML / CSS / JS / Demo Sync Anti-Regression Contracts ───
@@ -51,7 +55,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
 }
 
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes('zone.addEventListener("lostpointercapture"'), name + " bindDrawerSheetDrag must recover on lostpointercapture");
   assert.ok(src.includes('window.addEventListener?.("pointerup", onWinUp)') && src.includes('window.addEventListener?.("blur", onAbort)'), name + " bindDrawerSheetDrag must track window pointerup/cancel/blur during active drag");
   assert.ok(src.includes("closeWdMoreMenu({ immediate: true })"), name + " closing worker drawer must dismiss #wd-more-menu immediately without dangling top-layer close pin");
@@ -266,6 +270,8 @@ const expose = [
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__freezeTest;
 
 T.setView("collie");

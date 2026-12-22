@@ -255,11 +255,15 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(
     src.includes("function fetchWdWorkerDetail(") &&
       src.includes("function makeWorkerTranscriptTarget(") &&
@@ -459,6 +463,8 @@ function createHarness() {
   const cut = appSrc.indexOf(marker);
   assert.ok(cut > 0, "boot marker present");
   vm.runInContext(appSrc.slice(0, cut) + exportHook + "\n})();", ctx, { filename: "web/app.js" });
+  vm.runInContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
   ctx.CollieI18n.setLang("zh-CN", { persist: false });
 
   const flushMicrotasks = async (rounds = 4) => {

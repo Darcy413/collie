@@ -260,22 +260,53 @@ func TestCustomCSSDataDirResolution(t *testing.T) {
 func TestCustomCSSFrontendAndDemoContract(t *testing.T) {
 	t.Parallel()
 
-	// 1. Live embedded index.html mounts /custom.css after /app.css and /quota.css.
-	srv := &Server{token: "secret-token", home: t.TempDir(), dataDir: t.TempDir(), web: web.FS}
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET / status = %d, want 200", rec.Code)
+	// 1. Live embedded index.html omits /custom.css (and lazy /quota.css) when no custom.css exists,
+	//    and mounts /custom.css right after /app.css once <dataDir>/custom.css is created.
+	dir := t.TempDir()
+	srv := &Server{token: "secret-token", home: t.TempDir(), dataDir: dir, web: web.FS}
+	h := srv.Routes()
+
+	recEmpty := httptest.NewRecorder()
+	h.ServeHTTP(recEmpty, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recEmpty.Code != http.StatusOK {
+		t.Fatalf("GET / (no custom.css) status = %d, want 200", recEmpty.Code)
 	}
-	html := rec.Body.String()
-	appIdx := strings.Index(html, `<link rel="stylesheet" href="/app.css`)
-	quotaIdx := strings.Index(html, `<link rel="stylesheet" href="/quota.css`)
-	customIdx := strings.Index(html, `<link rel="stylesheet" href="/custom.css">`)
-	if appIdx < 0 || quotaIdx < 0 || customIdx < 0 {
-		t.Fatalf("index.html missing expected stylesheet links (app=%d quota=%d custom=%d)", appIdx, quotaIdx, customIdx)
+	htmlEmpty := recEmpty.Body.String()
+	if !strings.Contains(htmlEmpty, `<link rel="stylesheet" href="/app.css`) {
+		t.Fatalf("GET / missing /app.css stylesheet link")
 	}
-	if !(appIdx < quotaIdx && quotaIdx < customIdx) {
-		t.Fatalf("stylesheet order invalid: want app.css < quota.css < custom.css, got (%d, %d, %d)", appIdx, quotaIdx, customIdx)
+	if strings.Contains(htmlEmpty, `/custom.css`) {
+		t.Fatalf("GET / must omit /custom.css when no custom stylesheet exists")
+	}
+	etagWithout := recEmpty.Header().Get("ETag")
+
+	cssPath := filepath.Join(dir, "custom.css")
+	if err := os.WriteFile(cssPath, []byte(":root { --accent: #2563eb; }\n"), 0o600); err != nil {
+		t.Fatalf("write custom.css: %v", err)
+	}
+	recWith := httptest.NewRecorder()
+	h.ServeHTTP(recWith, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recWith.Code != http.StatusOK {
+		t.Fatalf("GET / (with custom.css) status = %d, want 200", recWith.Code)
+	}
+	htmlWith := recWith.Body.String()
+	appIdx := strings.Index(htmlWith, `<link rel="stylesheet" href="/app.css`)
+	customIdx := strings.Index(htmlWith, `<link rel="stylesheet" href="/custom.css">`)
+	if appIdx < 0 || customIdx < 0 || appIdx >= customIdx {
+		t.Fatalf("GET / with custom.css invalid stylesheet order: app=%d custom=%d", appIdx, customIdx)
+	}
+	if etagWith := recWith.Header().Get("ETag"); etagWith == "" || etagWith == etagWithout {
+		t.Fatalf("GET / ETag must differ when custom.css is present (%q vs %q)", etagWithout, etagWith)
+	}
+
+	// Removing custom.css immediately omits the link again without restarting hub.
+	if err := os.Remove(cssPath); err != nil {
+		t.Fatalf("remove custom.css: %v", err)
+	}
+	recRemoved := httptest.NewRecorder()
+	h.ServeHTTP(recRemoved, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recRemoved.Code != http.StatusOK || strings.Contains(recRemoved.Body.String(), `/custom.css`) {
+		t.Fatalf("GET / after removing custom.css must omit /custom.css again (status=%d)", recRemoved.Code)
 	}
 
 	// 2. Offline demo build strips custom.css so docs/demo/index.html stays 404-free offline.

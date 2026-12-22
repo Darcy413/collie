@@ -11,9 +11,13 @@ func TestSubtleLayeredDatesUIAndBoundaries(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	workerJSPath := filepath.Join(tmpDir, "app-worker.js")
 	appCSSPath := filepath.Join(tmpDir, "app.css")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(workerJSPath, AppWorkerJS(), 0o600); err != nil {
+		t.Fatalf("write app-worker.js: %v", err)
 	}
 	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
 		t.Fatalf("write app.css: %v", err)
@@ -59,7 +63,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
-const cssSrc = fs.readFileSync(process.argv[2], "utf8");
+const workerSrc = fs.readFileSync(process.argv[2], "utf8");
+const cssSrc = fs.readFileSync(process.argv[3], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -249,10 +254,13 @@ const hook = [
   "    getSearchIdx: () => searchIdx,",
   "    getActiveWorker: () => ({ key: activeWorkerKey, name: wdWorkerName, paneId: wdPaneId, histId: wdHistId, archiveOnly: wdArchiveOnly }),",
   "    closeWorkerDrawer,",
+  "    mountAppWorkerIfRegistered,",
   "  };",
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInNewContext(workerSrc, ctx, { filename: "web/app-worker.js" });
+ctx.__T.mountAppWorkerIfRegistered();
 const T = ctx.__T;
 const I = ctx.CollieI18n;
 
@@ -525,7 +533,7 @@ assert.ok(liveSearchHtml.includes(">12m</span>") && liveSearchHtml.includes('tit
 console.log("SUBTLE_LAYERED_DATES_ALL_OK");
 `
 
-	out, err := runNodeScript(t, "", script, appJSPath, appCSSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, workerJSPath, appCSSPath)
 	if err != nil {
 		t.Fatalf("subtle layered dates test failed: %v\n%s", err, string(out))
 	}

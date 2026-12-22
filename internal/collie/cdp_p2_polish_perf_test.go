@@ -31,6 +31,7 @@ const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
 const cssSrc = bundle.readWebAppCSS(rootDir);
 const appSrc = bundle.readWebAppJS(rootDir);
 const panelsSrc = bundle.readWebAppPanelsJS(rootDir);
+const workerSrc = bundle.readWebAppWorkerJS(rootDir);
 const allAppSrc = bundle.readWebAllAppJS(rootDir);
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
@@ -247,10 +248,12 @@ ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 
-const probe = "\nwindow.__P2 = { renderMemoryView, cancelMemoryDeferredRender, wdDesktopTailGroups, mountWdThread, mountAppPanelsIfRegistered, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setMemEditing: (b) => { memEditing = !!b; }, setActiveWorker: (k) => { activeWorkerKey = k; } };\n";
+const probe = "\nwindow.__P2 = { renderMemoryView, cancelMemoryDeferredRender, mountAppPanelsIfRegistered, mountAppWorkerIfRegistered, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setMemEditing: (b) => { memEditing = !!b; }, setActiveWorker: (k) => { activeWorkerKey = k; } };\n";
 vm.runInContext(appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n"), ctx, { filename: "web/app.js" });
 vm.runInContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(window.__P2, { renderMemoryHTML });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+vm.runInContext(workerSrc.replace("  return __workerExport;\n};", "  Object.assign(window.__P2, { wdDesktopTailGroups, mountWdThread });\n  return __workerExport;\n};"), ctx, { filename: "web/app-worker.js" });
 ctx.__P2.mountAppPanelsIfRegistered();
+ctx.__P2.mountAppWorkerIfRegistered();
 const T = ctx.__P2;
 
 function stepRAF() {

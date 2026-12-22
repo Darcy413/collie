@@ -175,7 +175,9 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const workerSrc = bundle.readWebAppWorkerJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 function createHarness() {
@@ -579,7 +581,7 @@ function createHarness() {
   const expose = [
     "  globalThis.__lt = {",
     "    openWorkerDrawer, closeWorkerDrawer, loadEarlier, drawThread, threadMsgs, earlierCursor,",
-    "    getThreadTurnNodes, threadCache, threadEarlierCache, wdHistoryEarlier,",
+    "    getThreadTurnNodes, threadCache, threadEarlierCache, mountAppWorkerIfRegistered,",
     "    setView: (v, cur = null) => { view = v; current = cur; },",
     "    setState: (s) => { state = { ok: true, machines: [], agents: [], shells: [], ...s }; },",
     "    setSup: (s) => { sup = { router: { alive: true, status: 'idle' }, entries: [], workers: [], ...s }; },",
@@ -587,6 +589,12 @@ function createHarness() {
     "})();",
   ].join("\n");
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__lt, { wdHistoryEarlier });\n  return __workerExport;\n};"),
+    ctx,
+    { filename: "web/app-worker.js" }
+  );
+  ctx.__lt.mountAppWorkerIfRegistered();
 
   const flushMicrotasks = () => { while (microtasks.length) microtasks.shift()(); };
   const flushRAF = (n = 1) => {

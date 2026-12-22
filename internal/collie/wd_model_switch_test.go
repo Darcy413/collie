@@ -13,7 +13,9 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const workerSrc = bundle.readWebAppWorkerJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 // ─── 1. Copy unification contract (#t17661) ───
@@ -209,9 +211,15 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, openWorkerDrawer, closeWorkerDrawer, syncWorkerDrawerMeta, renderWdModel, renderHead, renderWorkerModel, route, chpHeadState, wdMoreState, modelInfo, modelInfoResolved };\n})();"
+  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, openWorkerDrawer, closeWorkerDrawer, syncWorkerDrawerMeta, mountAppWorkerIfRegistered, renderHead, renderWorkerModel, route, chpHeadState, wdMoreState, modelInfo, modelInfoResolved };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__test, { renderWdModel });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+ctx.__test.mountAppWorkerIfRegistered();
 const T = ctx.__test;
 
 async function flushMicrotasks(n = 24) {

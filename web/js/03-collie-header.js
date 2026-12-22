@@ -1995,6 +1995,9 @@
       ensureChpEngines().then(() => {
         if (chpOpen) { chpPopSig = ""; renderCollieHeadPop(); }
       }).catch(() => {});
+      if (typeof ensureQuotaLoaded === "function") {
+        ensureQuotaLoaded({ silent: true }).catch(() => {});
+      }
       requestAnimationFrame(clipClampIfNeeded);
       setTimeout(clipClampIfNeeded, 260);
     };
@@ -2138,7 +2141,11 @@
           if (typeof runUpdateAll === "function") runUpdateAll();
           return;
         }
-        if (mAct === "quota") { window.__collieQuota?.open?.(); return; }
+        if (mAct === "quota") {
+          if (typeof openQuotaPopover === "function") openQuotaPopover();
+          else window.__collieQuota?.open?.();
+          return;
+        }
         if (mAct === "router-open") {
           openRouterSession();
           return;

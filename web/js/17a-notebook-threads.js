@@ -634,7 +634,13 @@
     return out;
   }
 
-  function _tdOpen(m, a, guarded = true) { return runLazyThreadAction(m, a, { guarded }); }
+  function _tdOpen(m, a, guarded = true) {
+    if (guarded) {
+      if (typeof cancelPendingLazyWorkerOpen === "function") cancelPendingLazyWorkerOpen();
+      if (typeof cancelPendingLazyFileOpen === "function") cancelPendingLazyFileOpen();
+    }
+    return runLazyThreadAction(m, a, { guarded });
+  }
   function _tdCall(m, a, d) { const x = mountAppThreadIfRegistered(); return x ? x[m](...a) : d; }
   function openThreadDrawer(...a) { return _tdOpen("openThreadDrawer", a); }
   function openTopicByTitle(...a) { return _tdOpen("openTopicByTitle", a); }

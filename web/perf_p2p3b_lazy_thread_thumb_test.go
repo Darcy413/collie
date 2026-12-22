@@ -23,11 +23,15 @@ func TestPerfP2P3BLazyThreadAndThumbnailContracts(t *testing.T) {
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
 	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	viewerJSPath := filepath.Join(tmpDir, "app-viewer.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
 	}
 	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
 		t.Fatalf("write app-thread.js: %v", err)
+	}
+	if err := os.WriteFile(viewerJSPath, AppViewerJS(), 0o600); err != nil {
+		t.Fatalf("write app-viewer.js: %v", err)
 	}
 
 	script := `
@@ -38,6 +42,7 @@ const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
 const threadSrc = fs.readFileSync(process.argv[2], "utf8");
+const viewerSrc = fs.readFileSync(process.argv[3], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -515,6 +520,14 @@ function buildEnv(opts = {}) {
     const E = buildEnv({
       innerWidth: 1440,
       dpr: 2,
+      onScriptAppend(scriptEl, ctx) {
+        Promise.resolve().then(() => {
+          if (String(scriptEl.src || "").includes("app-viewer.js")) {
+            vm.runInContext(viewerSrc, ctx, { filename: "app-viewer.js" });
+            scriptEl.dispatchEvent({ type: "load" });
+          }
+        });
+      },
       onFetch(url, ctx) {
         if (url.includes("/api/file") && url.includes("w=")) {
           return Promise.resolve({
@@ -563,7 +576,7 @@ function buildEnv(opts = {}) {
 
     // Opening Lightbox shows cached thumbnail immediately AND fetches full original without &w=
     E.T.openLightbox([{ path: "/tmp/sample.png" }], 0);
-    await E.flushMicrotasks(4);
+    await E.flushMicrotasks(12);
     assert.equal(E.lbImg.src, thumbBlobUrl, "Lightbox immediately previews cached thumbnail while full image loads");
     assert.equal(E.fetchUrls.some((u) => u.includes("/api/file?") && !u.includes("w=")), true,
       "Lightbox requests full original image without &w=");
@@ -590,7 +603,7 @@ function buildEnv(opts = {}) {
 });
 `
 
-	out, err := runNodeScript(t, "", script, appJSPath, threadJSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, threadJSPath, viewerJSPath)
 	if err != nil {
 		t.Fatalf("P2/P3b lazy thread & thumbnail tests failed: %v\n%s", err, string(out))
 	}

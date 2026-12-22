@@ -333,9 +333,13 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 assert.ok(demoAppSrc.includes("function isDirtyHistTitle("), "docs/demo/app.js must be synced with isDirtyHistTitle");
@@ -481,6 +485,8 @@ const expose = [
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__endedUiTest;
 
 // 1) histName prefers Chinese label over dirty or English titles and never leaks bridge/path titles.

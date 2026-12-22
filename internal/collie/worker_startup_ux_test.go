@@ -15,9 +15,13 @@ const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static CSS / JS / Demo Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -30,7 +34,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(src.includes("max-height: min(calc(var(--vh, 100dvh) * 0.38), 320px)") && src.includes("max-height: min(calc(var(--vh, 100dvh) * 0.34), 240px)"), name + " must cap startup task brief dynamically with --vh on desktop and mobile");
   assert.ok(src.includes("#wd-thread.asking .turn > .wd-startup-note"), name + " must hide in-turn startup rail during .asking confirmation");
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("function renderStartupRailHtml("), name + " must define renderStartupRailHtml");
   assert.ok(src.includes("function hasTurnRealProgress("), name + " must define hasTurnRealProgress");
   assert.ok(src.includes("function scheduleStartupBriefAutoCollapse("), name + " must define scheduleStartupBriefAutoCollapse");
@@ -395,6 +399,8 @@ function createHarness({ reducedMotion = false } = {}) {
     "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, openWorkerDrawer, closeWorkerDrawer, openChat, closeStream, drawThread, STARTUP_FALLBACK_MS };\n})();",
   );
   vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 
   function flushRAF(rounds = 1) {
     for (let i = 0; i < rounds; i++) {

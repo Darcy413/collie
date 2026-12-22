@@ -17,8 +17,10 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = process.argv[1];
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
-const cssSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(root);
+const viewerSrc = bundle.readWebAppViewerJS(root);
+const cssSrc = bundle.readWebAppCSS(root);
 const i18nSrc = fs.readFileSync(path.join(root, "web/i18n.js"), "utf8");
 
 // 1. Static CSS & i18n contracts
@@ -379,9 +381,18 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__att = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, renderSuper, parseUserParts, renderUserAttachments, userText, renderEntryArtifacts, extractEntryArtifacts, hydrateVideoEl, observeVideos, degradeVideoCard, failedMediaVideos, clearMediaVideoFailed, videoDims, openFile, openWideFile, probeVideoFile, downloadCurFile, setHubs: (value) => { hubs = value; }, threadEntryPlainText };\n})();"
+  "  globalThis.__att = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, renderSuper, parseUserParts, renderUserAttachments, userText, renderEntryArtifacts, extractEntryArtifacts, hydrateVideoEl, observeVideos, degradeVideoCard, failedMediaVideos, clearMediaVideoFailed, videoDims, openFile, openWideFile, probeVideoFile, mountAppViewerIfRegistered, setHubs: (value) => { hubs = value; }, threadEntryPlainText };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  viewerSrc.replace(
+    "  return __viewerExport;\n};",
+    "  Object.assign(globalThis.__att, { downloadCurFile });\n  return __viewerExport;\n};"
+  ),
+  ctx,
+  { filename: "web/app-viewer.js" }
+);
+ctx.__att.mountAppViewerIfRegistered();
 bootFinished = true;
 const A = ctx.__att;
 

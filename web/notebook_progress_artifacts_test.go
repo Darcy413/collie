@@ -13,6 +13,8 @@ func TestNotebookProgressAndArtifactsContracts(t *testing.T) {
 	appJSPath := filepath.Join(tmpDir, "app.js")
 	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	panelsJSPath := filepath.Join(tmpDir, "app-panels.js")
+	workerJSPath := filepath.Join(tmpDir, "app-worker.js")
+	viewerJSPath := filepath.Join(tmpDir, "app-viewer.js")
 	appCSSPath := filepath.Join(tmpDir, "app.css")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
@@ -22,6 +24,12 @@ func TestNotebookProgressAndArtifactsContracts(t *testing.T) {
 	}
 	if err := os.WriteFile(panelsJSPath, AppPanelsJS(), 0o600); err != nil {
 		t.Fatalf("write app-panels.js: %v", err)
+	}
+	if err := os.WriteFile(workerJSPath, AppWorkerJS(), 0o600); err != nil {
+		t.Fatalf("write app-worker.js: %v", err)
+	}
+	if err := os.WriteFile(viewerJSPath, AppViewerJS(), 0o600); err != nil {
+		t.Fatalf("write app-viewer.js: %v", err)
 	}
 	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
 		t.Fatalf("write app.css: %v", err)
@@ -37,9 +45,12 @@ const appSrc = fs.readFileSync(process.argv[1], "utf8");
 const threadSrc = fs.readFileSync(process.argv[2], "utf8");
 const panelsSrc = fs.readFileSync(process.argv[3], "utf8");
 const cssSrc = fs.readFileSync(process.argv[4], "utf8");
+const workerSrc = fs.readFileSync(process.argv[5], "utf8");
+const viewerSrc = fs.readFileSync(process.argv[6], "utf8");
 const htmlSrc = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const demoJSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.js"), "utf8");
+const demoViewerSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app-viewer.js"), "utf8");
 const demoThreadSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app-thread.js"), "utf8");
 const demoCSSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.css"), "utf8");
 
@@ -58,7 +69,7 @@ assert.ok(
 assert.ok(cssSrc.includes(".td-prog-panel") && cssSrc.includes(".td-artifacts") && cssSrc.includes(".td-sync-progress") && cssSrc.includes(".mem-done-steps"), "app.css must include P0-2/P0-3/P0-4/P1-1 rules");
 assert.ok(cssSrc.includes(".np-file.is-cur::before"), "app.css must include current-topic left bar highlight for .np-file.is-cur");
 assert.ok(demoCSSSrc.includes(".td-artifacts") && demoCSSSrc.includes(".td-sync-progress"), "docs/demo/app.css must be synced");
-assert.ok(demoJSSrc.includes("findSmartProgressAnchor") && demoThreadSrc.includes("renderThreadProgress"), "docs/demo JS bundles must be synced");
+assert.ok((demoJSSrc.includes("findSmartProgressAnchor") || demoViewerSrc.includes("findSmartProgressAnchor")) && demoThreadSrc.includes("renderThreadProgress"), "docs/demo JS bundles must be synced");
 for (const key of [
   "drawer.threadArtifactsAria",
   "drawer.threadProgressCur",
@@ -81,7 +92,7 @@ assert.ok(
   "thread drawer must use computeDrawerBottomAnchorScrollTop for bottom anchor & tall-node protection"
 );
 assert.ok(
-  appSrc.includes("defaultBottom: true") && !appSrc.includes('openThreadDrawer(rootId, "", rootId, { preserveReturnStack: true })'),
+  workerSrc.includes("defaultBottom: true") && !workerSrc.includes('openThreadDrawer(rootId, "", rootId, { preserveReturnStack: true })'),
   "worker drawer linked thread return must pass defaultBottom and latest anchor instead of rootId"
 );
 assert.ok(
@@ -106,10 +117,10 @@ const p02Ctx = vm.createContext({
   String, RegExp, Number, Math, Array, Object,
 });
 vm.runInContext(
-  extractFn(appSrc, "normalizeMdAnchorText") + "\n" +
-  extractFn(appSrc, "stripMdLineForAnchor") + "\n" +
-  extractFn(appSrc, "isProgressMarkdownPath") + "\n" +
-  extractFn(appSrc, "findSmartProgressAnchor"),
+  extractFn(viewerSrc, "normalizeMdAnchorText") + "\n" +
+  extractFn(viewerSrc, "stripMdLineForAnchor") + "\n" +
+  extractFn(viewerSrc, "isProgressMarkdownPath") + "\n" +
+  extractFn(viewerSrc, "findSmartProgressAnchor"),
   p02Ctx
 );
 
@@ -349,7 +360,7 @@ assert.ok(
 console.log("ALL_NOTEBOOK_PROGRESS_ARTIFACTS_CONTRACTS_OK");
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath, threadJSPath, panelsJSPath, appCSSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, threadJSPath, panelsJSPath, appCSSPath, workerJSPath, viewerJSPath)
 	if err != nil {
 		t.Fatalf("node contract test failed: %v\n%s", err, out)
 	}

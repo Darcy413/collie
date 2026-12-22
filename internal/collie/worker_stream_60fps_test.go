@@ -307,6 +307,7 @@ const vm = require("node:vm");
 const root = process.argv[1];
 const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
 const appSrc = bundle.readWebAppJS(root);
+const workerSrc = bundle.readWebAppWorkerJS(root);
 const cssSrc = bundle.readWebAppCSS(root);
 const i18nSrc = fs.readFileSync(path.join(root, "web/i18n.js"), "utf8");
 
@@ -738,10 +739,10 @@ function createDomEnv(opts = {}) {
       "    computeStreamPacerCps, advanceStreamPosSafely, computeStreamBirthSeedPos, splitSafeMarkdownStream,",
       "    commitAssistantStreamText, tryAppendPlainTailTextNode,",
       "    patchTableCardInPlace, patchCodeBlockInPlace, patchAssistantContentInPlace,",
-      "    applyPatch, workerMsgsRawSig, drawThread, drawWdLive, stick,",
+      "    applyPatch, workerMsgsRawSig, drawThread, stick,",
       "    startStreamBottomFollow, stepStreamBottomFollow, stopStreamBottomFollow,",
       "    flushThreadStreamPacer, cancelThreadStreamPacer, md, mdCache,",
-      "    openWorkerDrawerStream, closeWorkerDrawerStream, resetWdChatStateOnly,",
+      "    openWorkerDrawerStream, closeWorkerDrawerStream, mountAppWorkerIfRegistered,",
       "    setWorkerLive: (paneId, name, status, ended = false) => {",
       "      activeWorkerKey = name; wdPaneId = ended ? '' : paneId; wdWorkerName = name; wdLastLive = null;",
       "      state = { ok: true, machines: [], agents: ended ? [] : [{ pane_id: paneId, name, kind: 'codex', status, is_agent: true }], shells: [] };",
@@ -752,6 +753,12 @@ function createDomEnv(opts = {}) {
     ].join("\n"));
   ctx.__onDrawThread = (el) => { if (el === wdThread) drawThreadCalls++; };
   vm.runInNewContext(instrumentedApp, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__s60, { drawWdLive, resetWdChatStateOnly });\n  return __workerExport;\n};"),
+    ctx,
+    { filename: "web/app-worker.js" }
+  );
+  ctx.__s60.mountAppWorkerIfRegistered();
 
   const stepRAF = (frames = 1, dtMs = 16) => {
     for (let i = 0; i < frames; i++) {

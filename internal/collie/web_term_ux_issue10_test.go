@@ -16,7 +16,9 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
+const bundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(process.argv[1]);
+const workerSrc = bundle.readWebAppWorkerJS(process.argv[1]);
 
 class DomNode {
   constructor(tag = "DIV", id = "") {
@@ -407,11 +409,9 @@ const hook = [
   "    setMode: (m) => { mode = m; },",
   "    setWdActive: (k, m) => { activeWorkerKey = k; wdPaneId = k ? 'pane-wd-1' : ''; wdMode = m; },",
   "    ensureTerm: () => ensureTerm(),",
-  "    ensureWdTerm: (c, r) => ensureWdTerm(c, r),",
   "    drawScreen: (f, r) => drawScreen(f, r),",
-  "    drawWdScreen: (f, r) => drawWdScreen(f, r),",
   "    resetScreen: () => resetScreen(),",
-  "    resetWdScreen: () => resetWdScreen(),",
+  "    mountAppWorkerIfRegistered,",
   "    wrappedTermLinkAt: (t, x, y) => wrappedTermLinkAt(t, x, y),",
   "    computeScreenDelta: (...a) => computeScreenDelta(...a),",
   "    trimTermUrlTail: (u) => trimTermUrlTail(u),",
@@ -422,6 +422,14 @@ const hook = [
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "boot marker present");
 vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
+vm.runInContext(
+  workerSrc.replace(
+    "  return __workerExport;\n};",
+    "  Object.assign(window.__T, { ensureWdTerm: (c, r) => ensureWdTerm(c, r), drawWdScreen: (f, r) => drawWdScreen(f, r), resetWdScreen: () => resetWdScreen() });\n  return __workerExport;\n};"
+  ),
+  ctx
+);
+ctx.__T.mountAppWorkerIfRegistered();
 
 (async () => {
   await new Promise((r) => setTimeout(r, 20));

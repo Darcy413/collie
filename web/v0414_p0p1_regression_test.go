@@ -20,8 +20,10 @@ const webCSS = webBundle.readWebAppCSS(rootDir);
 const demoCSS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const webAppJS = webBundle.readWebAppJS(rootDir);
 const webThreadJS = webBundle.readWebAppThreadJS(rootDir);
+const webViewerJS = webBundle.readWebAppViewerJS(rootDir);
 const demoAppJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
 const demoThreadJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
+const demoViewerJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-viewer.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
 function extractRule(css, marker) {
@@ -360,15 +362,12 @@ function bootRuntime(appSrc) {
       "    setView: (v) => { view = v; },",
       "    computeReplyThreads,",
       "    closeThreadDrawer,",
-      "    mountAppThreadIfRegistered,",
-      "    setActiveThreadRoot: (r) => { activeThreadRoot = r; },",
-      "    openLightbox,",
-      "    getLbScale: () => lbScale,",
-      "    getLbPtrsSize: () => ptrs.size,",
-      "    getLbGesture: () => gesture,",
-      "    syncVHConsumers,",
-      "    renderDelimitedStage,",
-      "    setLastVH: (v) => { lastVH = v; },",
+    "    mountAppThreadIfRegistered,",
+    "    mountAppViewerIfRegistered,",
+    "    setActiveThreadRoot: (r) => { activeThreadRoot = r; },",
+    "    openLightbox,",
+    "    syncVHConsumers,",
+    "    setLastVH: (v) => { lastVH = v; },",
       "    setNotesOpen: (v) => { notesOpen = v; },",
       "    setNotebookData: (d) => { notebookData = d; },",
       "    getNotebookData: () => notebookData,",
@@ -399,6 +398,17 @@ function bootRuntime(appSrc) {
   );
   vm.runInContext(patchedThread, ctx, { filename: "web/app-thread.js" });
   sandbox.__T.mountAppThreadIfRegistered();
+  const patchedViewer = webViewerJS.replace(
+    "  return __viewerExport;\n};",
+    "  Object.assign(window.__T, {\n" +
+    "    getLbScale: () => lbScale,\n" +
+    "    getLbPtrsSize: () => ptrs.size,\n" +
+    "    getLbGesture: () => gesture,\n" +
+    "    renderDelimitedStage,\n" +
+    "  });\n  return __viewerExport;\n};"
+  );
+  vm.runInContext(patchedViewer, ctx, { filename: "web/app-viewer.js" });
+  sandbox.__T.mountAppViewerIfRegistered();
   Object.assign(sandbox.__T, { citePop, searchList, searchPanel, searchInput, searchBtn: getEl("#super-search-btn"), lb, lbStage, lbImg, rvHtmlFrame, rvVideoEl, rvCsvStage, fvBody, rvBody, bodyEl });
   return { T: sandbox.__T, sandbox, advanceTimers, fetchCalls, makeEl };
 }

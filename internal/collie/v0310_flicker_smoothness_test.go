@@ -18,6 +18,9 @@ const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
+const _workerSrc = bundle.readWebAppWorkerJS();
+const _viewerSrc = bundle.readWebAppViewerJS();
+const _allAppSrc = bundle.readWebAllAppJS();
 const threadSrc = bundle.readWebAppThreadJS();
 
 // ─── 1. Static HTML / CSS Contracts ───
@@ -58,7 +61,7 @@ assert.ok(railTopBlock[1].includes('id="rail-collie" href="#/collie"') && railTo
 const railFootIds = [...railFootBlock[1].matchAll(/id="rail-(devices|peers|prefs)"/g)].map((m) => m[1]);
 assert.deepEqual(railFootIds, ["devices", "peers", "prefs"], "54px rail footer order must be devices, peers, prefs");
 assert.match(cssSrc, /\.sr-conn-dot\s*\{[\s\S]*?position:\s*absolute;\s*right:\s*6px;\s*bottom:\s*6px;[\s\S]*?width:\s*6px;\s*height:\s*6px;[\s\S]*?box-shadow:\s*0 0 0 1\.5px var\(--bg-2\);/, "rail device online dot must be a 6px bottom-right cutout micro-badge");
-assert.ok(!appSrc.includes('$("#conn").className ='), "connect() must never overwrite #conn className and strip positioning classes");
+assert.ok(!_allAppSrc.includes('$("#conn").className ='), "connect() must never overwrite #conn className and strip positioning classes");
 assert.match(cssSrc, /\.notepane\s*\{[\s\S]*?left:\s*auto;\s*right:\s*var\(--notes-right/, ".notepane must anchor from right via viewport-only --notes-right");
 assert.ok(!htmlSrc.includes('id="crew"') && !cssSrc.includes("#crew"), "duplicate top #crew strip is removed from HTML and CSS");
 
@@ -76,26 +79,26 @@ assert.ok(cssSrc.includes("a:is(.fpath, .url, .worker-link)"), "prose worker bac
 
 // 1g) File preview copy & new-tab buttons target persistent #fv-body / #rv-body (#t13132)
 assert.ok(htmlSrc.includes('id="fv-copy" command="--copy" commandfor="fv-body"') && htmlSrc.includes('id="rv-copy" command="--copy" commandfor="rv-body"'), "copy buttons must target persistent fv-body/rv-body so HTML sandbox & CSV table previews never drop command events");
-assert.ok(appSrc.includes('$("#fv-wide")?.addEventListener("click"') && appSrc.includes("function openSandboxedHtmlWindow("), "#fv-wide must handle standalone PWA, remote hubs, and regular tabs cleanly");
+assert.ok(_allAppSrc.includes('$("#fv-wide")?.addEventListener("click"') && _allAppSrc.includes("function openSandboxedHtmlWindow("), "#fv-wide must handle standalone PWA, remote hubs, and regular tabs cleanly");
 
 // 1h) Thread drawer drops redundant clap badge while keeping main chat claps intact (#t13166)
-assert.ok(!appSrc.includes('clapActBtn(m.id, claps, "td-act")'), "thread drawer must not render clap buttons on messages");
+assert.ok(!_allAppSrc.includes('clapActBtn(m.id, claps, "td-act")'), "thread drawer must not render clap buttons on messages");
 assert.ok(!cssSrc.includes(".td-act.clap-btn") && !cssSrc.includes(".td-node.has-claps"), "thread drawer clap CSS rules must be cleaned up");
-assert.ok(appSrc.includes("clapActBtn(e.id, claps)") && cssSrc.includes("#v-collie .say.has-claps .msg-acts"), "main chat claps must remain intact");
+assert.ok(_allAppSrc.includes("clapActBtn(e.id, claps)") && cssSrc.includes("#v-collie .say.has-claps .msg-acts"), "main chat claps must remain intact");
 
 // 1i) Scrolling main chat never pauses working spinner rings; background-tab power-saving stays (#t13213)
-assert.ok(!cssSrc.includes("is-scroll-paused") && !appSrc.includes("is-scroll-paused"), "scroll-pause class must not freeze working spinner rings");
-assert.ok(cssSrc.includes("html.is-bg .dot::after") && appSrc.includes('root.classList.toggle("is-bg", bg)'), "background-tab animation pause stays intact");
+assert.ok(!cssSrc.includes("is-scroll-paused") && !_allAppSrc.includes("is-scroll-paused"), "scroll-pause class must not freeze working spinner rings");
+assert.ok(cssSrc.includes("html.is-bg .dot::after") && _allAppSrc.includes('root.classList.toggle("is-bg", bg)'), "background-tab animation pause stays intact");
 
 // 1j) Ctrl-C interrupt buttons require 3s double-click confirmation (#t13368)
 assert.ok(htmlSrc.includes('id="wd-mp-interrupt"') && htmlSrc.includes('id="wd-mp-interrupt-label"'), "#wd-mp-interrupt must include armed confirmation label inside worker drawer More menu");
 assert.ok(cssSrc.includes(".sd-act-btn.is-stop.is-armed") && cssSrc.includes(".menu button.is-armed"), "armed red danger styles must exist for both drawer and terminal menu interrupt buttons");
-assert.ok(appSrc.includes("const INTERRUPT_ARM_MS = 3000;") && appSrc.includes("function triggerArmedInterrupt("), "3s double-click interrupt confirmation controller must exist");
+assert.ok(appSrc.includes("const INTERRUPT_ARM_MS = 3000;") && _allAppSrc.includes("function triggerArmedInterrupt("), "3s double-click interrupt confirmation controller must exist");
 
 // 1k) Tablet HTML drawer coordinate stability (#t13467): minmax(0, 1fr) prevents column blowout on <=1180px & <=760px, iframe clamps width
 assert.ok(cssSrc.includes(".app.has-worker { grid-template-columns: var(--side-w) minmax(0, 1fr); }"), "tablet <=1180px overlay must use minmax(0, 1fr) instead of bare 1fr");
 assert.ok(cssSrc.includes(".fv-html-sandbox { width: 100%; height: 100%; flex: 1; min-width: 0; max-width: 100%;"), "HTML sandbox iframe must clamp min-width/max-width inside flex column");
-assert.ok(appSrc.includes("function composerMetrics(") && appSrc.includes("const isDesktopDrawerViewport ="), "composerMetrics and matchMedia-synced isDesktopDrawerViewport must exist");
+assert.ok(_allAppSrc.includes("function composerMetrics(") && _allAppSrc.includes("const isDesktopDrawerViewport ="), "composerMetrics and matchMedia-synced isDesktopDrawerViewport must exist");
 
 // ─── 2. Runtime VM Tests ───
 function makeClassList() {
@@ -281,11 +284,19 @@ function advanceTimers(dtMs) {
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, setFvCur: (c) => { fvCur = c; }, route, setConnDotState, syncSideActive, syncCollieTopHeight, renderSide, disarmInterrupt, isInterruptArmed, threadMetrics, composerMetrics, isDesktopDrawerViewport, isLayoutGliding, showFilePane, closeFilePane, setSideCollapsed, openWorkerDrawer, closeWorkerDrawer, drawWdLive, syncWorkerDrawerMeta, wdLiveCache, drawLive, renderHead, clearDetailLive, openThreadDrawer, closeThreadDrawer, syncNotebookVisibility, applyThumbSrc, watchImgDecode, decodedThumbs, md, resolveInlineWorker, openWorkerFromLink, openExternalLinkInStandalone, invokeCopy, getActiveWorkerKey: () => activeWorkerKey };\n})();"
+  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, setFvCur: (c) => { fvCur = c; }, route, setConnDotState, syncSideActive, syncCollieTopHeight, renderSide, disarmInterrupt, isInterruptArmed, threadMetrics, composerMetrics, isDesktopDrawerViewport, isLayoutGliding, showFilePane, closeFilePane, setSideCollapsed, openWorkerDrawer, closeWorkerDrawer, syncWorkerDrawerMeta, mountAppWorkerIfRegistered, mountAppViewerIfRegistered, drawLive, renderHead, clearDetailLive, openThreadDrawer, closeThreadDrawer, syncNotebookVisibility, applyThumbSrc, watchImgDecode, decodedThumbs, md, resolveInlineWorker, openWorkerFromLink, openExternalLinkInStandalone, invokeCopy, getActiveWorkerKey: () => activeWorkerKey };\n})();"
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__test, { drawWdLive, wdLiveCache });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
+ctx.__test.mountAppWorkerIfRegistered();
+ctx.__test.mountAppViewerIfRegistered();
 const T = ctx.__test;
 
 // 2a) Gutter-aware threadMetrics matches exact Chrome layout box (1440px, 300px side, 20px stable scrollbar gutter)

@@ -15,14 +15,18 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
+const demoAppSrc = _wb.readDemoAllAppJS();
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 // ─── 1. Static Contracts & Demo Parity ───
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const sym of [
     "function armThreadScrollPin(",
     "function armThreadBottomPin(",
@@ -495,6 +499,8 @@ const patchedApp = appSrc.replace(
 );
 assert.notEqual(patchedApp, appSrc, "failed to patch app.js test hook");
 vm.runInContext(patchedApp, ctx, { filename: "web/app.js" });
+vm.runInContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__test;
 
 function flushRAF() {

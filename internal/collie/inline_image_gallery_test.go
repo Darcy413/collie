@@ -17,8 +17,10 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = process.argv[1];
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
-const cssSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(root);
+const viewerSrc = bundle.readWebAppViewerJS(root);
+const cssSrc = bundle.readWebAppCSS(root);
 const i18nSrc = fs.readFileSync(path.join(root, "web/i18n.js"), "utf8");
 
 // 1. Static CSS & i18n contract checks
@@ -461,9 +463,18 @@ const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__ig = { renderEntryArtifacts, renderCollieBody, extractEntryArtifacts, loadThumb, degradeFileGalleryTile, collectGallery, collectNotebookImageGallery, renderNotebook, setNotebookData: (d) => { notebookData = d; _lastNotebookRenderKey = ''; }, openLightbox, closeLightbox, showLbSlide, thumbs, failedFileGalleryImgs, clearFileGalleryImgFailed, getLbState: () => ({ open: lightbox.open, idx: lbIdx, count: lbItems.length, items: lbItems, countText: lbCount.textContent, prevDisabled: lbPrevBtn.disabled, nextDisabled: lbNextBtn.disabled, seq: lbSeq, imgTransform: lbImg.style.transform, dragging: lightbox.classList.contains('is-dragging') }) };\n})();"
+  "  globalThis.__ig = { renderEntryArtifacts, renderCollieBody, extractEntryArtifacts, loadThumb, degradeFileGalleryTile, collectNotebookImageGallery, renderNotebook, setNotebookData: (d) => { notebookData = d; _lastNotebookRenderKey = ''; }, openLightbox, closeLightbox, mountAppViewerIfRegistered, thumbs, failedFileGalleryImgs, clearFileGalleryImgFailed };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  viewerSrc.replace(
+    "  return __viewerExport;\n};",
+    "  Object.assign(globalThis.__ig, { collectGallery, showLbSlide, getLbState: () => ({ open: lightbox.open, idx: lbIdx, count: lbItems.length, items: lbItems, countText: lbCount.textContent, prevDisabled: lbPrevBtn.disabled, nextDisabled: lbNextBtn.disabled, seq: lbSeq, imgTransform: lbImg.style.transform, dragging: lightbox.classList.contains('is-dragging') }) });\n  return __viewerExport;\n};"
+  ),
+  ctx,
+  { filename: "web/app-viewer.js" }
+);
+ctx.__ig.mountAppViewerIfRegistered();
 bootFinished = true;
 const G = ctx.__ig;
 

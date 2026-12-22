@@ -57,6 +57,14 @@ case "${1:-}" in
     read_bundle_manifest AppThreadJSFiles
     exit 0
     ;;
+  --list-worker-js)
+    read_bundle_manifest AppWorkerJSFiles
+    exit 0
+    ;;
+  --list-viewer-js)
+    read_bundle_manifest AppViewerJSFiles
+    exit 0
+    ;;
   --list-css)
     read_bundle_manifest AppCSSFiles
     exit 0
@@ -64,7 +72,7 @@ case "${1:-}" in
   "")
     ;;
   *)
-    printf 'usage: sh scripts/demo.sh [--list-js|--list-panels-js|--list-thread-js|--list-css]\n' >&2
+    printf 'usage: sh scripts/demo.sh [--list-js|--list-panels-js|--list-thread-js|--list-worker-js|--list-viewer-js|--list-css]\n' >&2
     exit 2
     ;;
 esac
@@ -110,6 +118,30 @@ sed -e 's#src="/icon.svg"#src="icon.svg"#g' \
     -e 's#"/icon.svg"#"icon.svg"#g' \
     -e 's#"/avatars/#"avatars/#g' -e 's#"/vendor/#"vendor/#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' -e 's#`/api/qr?text=#`demo-qr.png?text=#g' "$out/.app-thread.raw.js" > "$out/app-thread.js"
 rm -f "$out/.app-thread.raw.js"
+{
+  printf '%s\n' '/* Collie — lazy worker live task drawer. No build step, no framework. */'
+  printf '%s\n' 'window.__collieRegisterWorker = function(__H) {'
+  printf '%s\n' '  "use strict";'
+  cat_bundle_files AppWorkerJSFiles
+  printf '%s\n' '  return __workerExport;'
+  printf '%s\n' '};'
+} > "$out/.app-worker.raw.js"
+sed -e 's#src="/icon.svg"#src="icon.svg"#g' \
+    -e 's#"/icon.svg"#"icon.svg"#g' \
+    -e 's#"/avatars/#"avatars/#g' -e 's#"/vendor/#"vendor/#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' -e 's#`/api/qr?text=#`demo-qr.png?text=#g' "$out/.app-worker.raw.js" > "$out/app-worker.js"
+rm -f "$out/.app-worker.raw.js"
+{
+  printf '%s\n' '/* Collie — lazy file viewer & image lightbox. No build step, no framework. */'
+  printf '%s\n' 'window.__collieRegisterViewer = function(__H) {'
+  printf '%s\n' '  "use strict";'
+  cat_bundle_files AppViewerJSFiles
+  printf '%s\n' '  return __viewerExport;'
+  printf '%s\n' '};'
+} > "$out/.app-viewer.raw.js"
+sed -e 's#src="/icon.svg"#src="icon.svg"#g' \
+    -e 's#"/icon.svg"#"icon.svg"#g' \
+    -e 's#"/avatars/#"avatars/#g' -e 's#"/vendor/#"vendor/#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' -e 's#`/api/qr?text=#`demo-qr.png?text=#g' "$out/.app-viewer.raw.js" > "$out/app-viewer.js"
+rm -f "$out/.app-viewer.raw.js"
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="app.js"></script>#<script src="demo.js"></script>\n<script src="app.js"></script>#' \
     -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \

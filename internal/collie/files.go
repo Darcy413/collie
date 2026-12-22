@@ -2,6 +2,8 @@ package collie
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,13 +18,28 @@ import (
 // a browser never runs them unless ?as=html is requested for an .html/.htm
 // file, which renders inside a strict opaque-origin CSP sandbox.
 const (
-	fileTextMax     = 1 << 20
-	fileHTMLMax     = 5 << 20
-	fileImageMax    = 20 << 20
-	fileVideoMax    = 100 << 20
-	fileDownloadMax = 100 << 20
-	htmlSandboxCSP  = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+	fileTextMax           = 1 << 20
+	fileHTMLMax           = 5 << 20
+	fileImageMax          = 20 << 20
+	fileVideoMax          = 100 << 20
+	fileDownloadMax       = 100 << 20
+	htmlSandboxCSP        = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+	fileImageCacheControl = "private, max-age=300, must-revalidate"
 )
+
+func fileImageETag(resolvedPath string, fi os.FileInfo, thumbW int, variant string) string {
+	h := sha256.New()
+	h.Write([]byte(resolvedPath))
+	h.Write([]byte{0})
+	h.Write([]byte(strconv.FormatInt(fi.Size(), 10)))
+	h.Write([]byte{0})
+	h.Write([]byte(strconv.FormatInt(fi.ModTime().UnixNano(), 10)))
+	h.Write([]byte{0})
+	h.Write([]byte(strconv.Itoa(thumbW)))
+	h.Write([]byte{0})
+	h.Write([]byte(variant))
+	return `"` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
+}
 
 func isHTMLPath(p string) bool {
 	ext := strings.ToLower(path.Ext(strings.TrimSpace(p)))
@@ -210,11 +227,10 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	if as == "image" {
 		if thumbW := parseThumbWidth(q.Get("w")); thumbW > 0 {
 			if tr, ok := buildImageThumbnail(p, fi, f, thumbW); ok {
+				etag := fileImageETag(p, fi, thumbW, "thumb:"+tr.mime)
 				h := w.Header()
-				h.Set("Content-Type", "application/octet-stream")
-				h.Set("Content-Disposition", "attachment")
-				h.Set("Content-Security-Policy", "sandbox")
-				h.Set("Cache-Control", "no-store")
+				h.Set("ETag", etag)
+				h.Set("Cache-Control", fileImageCacheControl)
 				h.Set("X-File-Kind", "image")
 				h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 				h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
@@ -222,11 +238,45 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 				h.Set("X-Thumb-Mime", tr.mime)
 				h.Set("X-Image-Width", strconv.Itoa(tr.origW))
 				h.Set("X-Image-Height", strconv.Itoa(tr.origH))
-				w.Write(tr.data)
+				if etagMatches(r, etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				h.Set("Content-Type", "application/octet-stream")
+				h.Set("Content-Disposition", "attachment")
+				h.Set("Content-Security-Policy", "sandbox")
+				h.Set("Content-Length", strconv.Itoa(len(tr.data)))
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					w.Write(tr.data)
+				}
 				return
 			}
 			// Rewind after DecodeConfig/Decode probe before falling through to original bytes.
 			_, _ = f.Seek(0, io.SeekStart)
+		}
+		if fi.Size() <= fileImageMax {
+			etag := fileImageETag(p, fi, 0, "orig")
+			h := w.Header()
+			h.Set("ETag", etag)
+			h.Set("Cache-Control", fileImageCacheControl)
+			h.Set("X-File-Kind", "image")
+			h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
+			h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+			if etagMatches(r, etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			b, _ := io.ReadAll(io.LimitReader(f, fileImageMax))
+			h.Set("Content-Type", "application/octet-stream")
+			h.Set("Content-Disposition", "attachment")
+			h.Set("Content-Security-Policy", "sandbox")
+			h.Set("Content-Length", strconv.Itoa(len(b)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				w.Write(b)
+			}
+			return
 		}
 	}
 

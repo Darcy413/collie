@@ -206,6 +206,9 @@ const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const appSrc = bundle.readWebAppJS();
+const _workerSrc = bundle.readWebAppWorkerJS();
+const _viewerSrc = bundle.readWebAppViewerJS();
+const _allAppSrc = bundle.readWebAllAppJS();
 const panelsSrc = bundle.readWebAppPanelsJS();
 const demoAppSrc = bundle.readDemoAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
@@ -276,9 +279,9 @@ assert.ok(!cssSrc.includes("#crew"), "web/app.css: deprecated #crew rules remove
 assert.ok(demoAppSrc.includes("shouldRetireReadDoneWorker") && demoAppSrc.includes("INTERNAL_MAINT_EVENT"), "docs/demo/app.js synced");
 
 // Item 4: header second line is 状态 · [引擎图标] 模型 · 思考强度 and never repeats the footer live bar
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   const i0 = src.indexOf("function syncWdStatusLine");
-  const i1 = src.indexOf("function syncWorkerDrawerMeta");
+  const i1 = src.indexOf("function syncWorkerDrawerMeta", i0);
   assert.ok(i0 >= 0 && i1 > i0, name + ": syncWdStatusLine must exist");
   const fn = src.slice(i0, i1);
   assert.ok(fn.includes("renderEngineModelBadge") && fn.includes("wdHeaderModel"), name + ": header second line must compose status · engine icon + model + effort");
@@ -413,6 +416,8 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const hook = "  globalThis.__T = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, cacheSettingsData, renderSuper, renderSide, renderPrefs, renderCollieHeadPop, openWorkerDrawer, closeWorkerDrawer, syncWorkerTodoUI, syncNotebookVisibility, switchNotebookTab, isHiddenSuperEntry, mountAppPanelsIfRegistered };\n})();";
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;

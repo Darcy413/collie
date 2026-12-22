@@ -2183,9 +2183,12 @@
     if (prevView && performance.now() >= programmaticScrollUntil) {
       captureViewScroll(prevView, prevId, prevIdx);
     }
+    if (prevView === "file" && next !== "file" && typeof cancelPendingLazyFileOpen === "function") cancelPendingLazyFileOpen();
     if ($("#app").classList.contains("has-file") && (next === "file" || !isDesktopDrawerViewport())) closeFilePane({ immediate: next === "file" });
-    if (activeWorkerKey && (next !== prevView || id !== prevId) && !(next === "collie" && pendingOpenWorker)) {
-      closeWorkerDrawer({ immediate: true });
+    else if ((next === "file" || !isDesktopDrawerViewport()) && typeof cancelPendingLazyFileOpen === "function") cancelPendingLazyFileOpen();
+    if ((next !== prevView || id !== prevId) && !(next === "collie" && pendingOpenWorker)) {
+      if (typeof cancelPendingLazyWorkerOpen === "function") cancelPendingLazyWorkerOpen();
+      if (activeWorkerKey) closeWorkerDrawer({ immediate: true });
     }
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; resetDetailSessionMode(); closeStream(); }

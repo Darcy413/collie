@@ -397,8 +397,10 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const viewerSrc = bundle.readWebAppViewerJS();
 
 // ─── 1. Static HTML & CSS contracts for v0.2.92 ───
 assert.ok(htmlSrc.includes('id="open-notes-btn"') && htmlSrc.includes('id="notes-pane"'), "index.html must include floating notebook trigger and panel");
@@ -534,9 +536,18 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { parseDelimitedTable, renderDelimitedStage, HTML_SANDBOX_ATTR, CSV_PAGE_SIZE, CSV_MAX_PARSE_ROWS, replyOptsMarkup, renderEntryArtifacts, handleQuickOptionClick, submitInlineDecision, renderNotebook, syncNotebookVisibility, setNotesExpanded, setNotebookData: (d) => { notebookData = d; }, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, getPendingSays: () => pendingSays };\n})();"
+  "  globalThis.__test = { parseDelimitedTable, mountAppViewerIfRegistered, HTML_SANDBOX_ATTR, CSV_PAGE_SIZE, CSV_MAX_PARSE_ROWS, replyOptsMarkup, renderEntryArtifacts, handleQuickOptionClick, submitInlineDecision, renderNotebook, syncNotebookVisibility, setNotesExpanded, setNotebookData: (d) => { notebookData = d; }, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, getPendingSays: () => pendingSays };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  viewerSrc.replace(
+    "  return __viewerExport;\n};",
+    "  Object.assign(globalThis.__test, { renderDelimitedStage });\n  return __viewerExport;\n};"
+  ),
+  ctx,
+  { filename: "web/app-viewer.js" }
+);
+ctx.__test.mountAppViewerIfRegistered();
 const T = ctx.__test;
 
 // 2a) HTML sandbox contract: must NOT allow-same-origin

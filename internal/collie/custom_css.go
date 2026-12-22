@@ -12,7 +12,23 @@ import (
 const (
 	customCSSFileName = "custom.css"
 	maxCustomCSSBytes = 1 << 20 // 1 MiB
+	customCSSLinkTag  = `<link rel="stylesheet" href="/custom.css">`
 )
+
+// hasCustomCSS reports whether <dataDir>/custom.css exists as a readable
+// non-empty regular file so index.html omits the render-blocking stylesheet
+// link when no custom CSS is configured.
+func (s *Server) hasCustomCSS() bool {
+	if s == nil {
+		return false
+	}
+	dir := s.collieDataDir()
+	if dir == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(dir, customCSSFileName))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
+}
 
 // customCSS serves the optional user stylesheet from <dataDir>/custom.css
 // (default ~/.collie/custom.css). Missing files return 200 with an empty CSS

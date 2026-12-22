@@ -107,9 +107,21 @@ func TestRouterBlockedNoAskCardDirectTerminalEntry(t *testing.T) {
 	if err := os.WriteFile(webAppPath, []byte(appJS), 0o600); err != nil {
 		t.Fatalf("write web-app.js: %v", err)
 	}
+	webWorkerPath := filepath.Join(tmpDir, "web-worker.js")
+	if err := os.WriteFile(webWorkerPath, AppWorkerJS(), 0o600); err != nil {
+		t.Fatalf("write web-worker.js: %v", err)
+	}
 	demoAppPath := filepath.Join(tmpDir, "demo-app.js")
 	if err := os.WriteFile(demoAppPath, []byte(demoJS), 0o600); err != nil {
 		t.Fatalf("write demo-app.js: %v", err)
+	}
+	demoWorkerBytes, err := os.ReadFile(filepath.Join("..", "docs", "demo", "app-worker.js"))
+	if err != nil {
+		t.Fatalf("read docs/demo/app-worker.js: %v", err)
+	}
+	demoWorkerPath := filepath.Join(tmpDir, "demo-worker.js")
+	if err := os.WriteFile(demoWorkerPath, demoWorkerBytes, 0o600); err != nil {
+		t.Fatalf("write demo-worker.js: %v", err)
 	}
 
 	script := `
@@ -120,6 +132,8 @@ const vm = require("node:vm");
 
 const webAppSrc = fs.readFileSync(process.argv[1], "utf8");
 const demoAppSrc = fs.readFileSync(process.argv[2], "utf8");
+const webWorkerSrc = fs.readFileSync(process.argv[3], "utf8");
+const demoWorkerSrc = fs.readFileSync(process.argv[4], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 
 function makeClassList(el) {
@@ -345,7 +359,7 @@ function parseTinyHtmlNode(html) {
   return root;
 }
 
-async function runSuite(label, appSrc) {
+async function runSuite(label, appSrc, workerSrc) {
   const els = new Map();
   const getEl = (sel, tag = "DIV") => {
     const k = sel.startsWith("#") ? sel.slice(1) : sel;
@@ -587,6 +601,7 @@ async function runSuite(label, appSrc) {
     "    setSideCollapsed: (v, opts) => setSideCollapsed(v, opts),",
     "    syncWorking() { const wk = $('#super-working'); syncSuperWorkingRow(wk, $('#router-status'), sup.router || {}, chatEntries(), { immediate: true }, { wasWorking: !wk.hidden, wasSilentAck: false, prevBusy: wk.querySelector?.('.wk-t')?.textContent || '', drawerSideBySide: false, ensureLiveAnchor() {} }); },",
     "    route: () => route(),",
+    "    mountAppWorkerIfRegistered,",
     "  };",
   ].join("\n");
   const marker = "  boot();\n})();";
@@ -596,6 +611,8 @@ async function runSuite(label, appSrc) {
   const ctx = vm.createContext(sandbox);
   vm.runInContext(i18nSrc, ctx);
   vm.runInContext(instrumented, ctx, { filename: label });
+  vm.runInContext(workerSrc, ctx, { filename: label + ":worker" });
+  sandbox.__T.mountAppWorkerIfRegistered();
   const T = sandbox.__T;
 
   const ts = "2026-12-22T09:00:00Z";
@@ -824,13 +841,13 @@ async function runSuite(label, appSrc) {
 }
 
 (async () => {
-  await runSuite("web/app.js", webAppSrc);
-  await runSuite("docs/demo/app.js", demoAppSrc);
+  await runSuite("web/app.js", webAppSrc, webWorkerSrc);
+  await runSuite("docs/demo/app.js", demoAppSrc, demoWorkerSrc);
   console.log("ROUTER_BLOCKED_DIRECT_ENTRY_OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 
-	out, err := runNodeScript(t, "", script, webAppPath, demoAppPath)
+	out, err := runNodeScript(t, "", script, webAppPath, demoAppPath, webWorkerPath, demoWorkerPath)
 	if err != nil {
 		t.Fatalf("router blocked entry node test failed: %v\n%s", err, string(out))
 	}

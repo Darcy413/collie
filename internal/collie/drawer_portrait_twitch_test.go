@@ -14,10 +14,14 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static CSS & JS Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -40,7 +44,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + " must scope <340px notes-head-btn compaction to :not(.has-drawer) so 1320px wide drawer never shrinks header width",
   );
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(
     src.includes("const WD_MOBILE_TAIL_GROUPS = 8;")
       && src.includes("function wdMobileTailGroups(")
@@ -279,10 +283,9 @@ vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const patchedApp = appSrc.replace(
   /boot\(\);\s*\n\}\)\(\);\s*$/,
   "  globalThis.__test = {\n" +
-    "    wdMobileTailGroups,\n" +
-    "    mountWdThread,\n" +
     "    openWorkerDrawer,\n" +
     "    closeWorkerDrawer,\n" +
+    "    mountAppWorkerIfRegistered,\n" +
     "    runDesktopDrawerGlide,\n" +
     "    finishDrawerGlide,\n" +
     "    syncNotebookVisibility,\n" +
@@ -297,6 +300,13 @@ const patchedApp = appSrc.replace(
 );
 assert.notEqual(patchedApp, appSrc, "failed to hook test exports");
 vm.runInContext(patchedApp, ctx, { filename: "web/app.js" });
+vm.runInContext(
+  _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__test, { wdMobileTailGroups, mountWdThread });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+vm.runInContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+ctx.__test.mountAppWorkerIfRegistered();
 const T = ctx.__test;
 
 function flushOneRAF(dtMs = 16.67) {

@@ -18,11 +18,15 @@ const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
 const htmlSrc = fs.readFileSync(path.join(rootDir, "web", "index.html"), "utf8");
-const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppCSS(rootDir);
-const appSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
+const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const cssSrc = bundle.readWebAppCSS(rootDir);
+const appSrc = bundle.readWebAppJS(rootDir);
+const workerSrc = bundle.readWebAppWorkerJS(rootDir);
+const viewerSrc = bundle.readWebAppViewerJS(rootDir);
+const allAppSrc = bundle.readWebAllAppJS(rootDir);
 const demoHtmlSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "index.html"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
-const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS(rootDir);
 
 // ─── 1. Static HTML / CSS / Demo Sync Contracts ───
 for (const [name, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html", demoHtmlSrc]]) {
@@ -154,7 +158,7 @@ for (const [name, src] of [["web/quota.css", quotaCssSrc], ["docs/demo/quota.css
   );
 }
 
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(
     src.includes("_vpSnap.overlaySide = hasRealMQ ? (max1000 && !narrowMQ) : (w > 760 && w <= 1000);")
       && src.includes("const isOverlaySidebarViewport = () => getViewportSnap().overlaySide;"),
@@ -414,6 +418,8 @@ function fireResizeObserver(target, width, height) {
 const marker = "  boot();\n})();";
 const hook = "  globalThis.__ipadTest = { isOverlaySidebarViewport, isDesktopDrawerViewport, currentSideW, setSideOverlayOpen, syncSideOverlayMode, ensureDockedSidebarInteractive, syncDrawerScrimsForViewport, setSideCollapsed, setVH, syncCollieResizeBaseline, reanchorCollieOnViewportChange, showFilePane, closeFilePane, openWorkerDrawer, closeWorkerDrawer, getSideOverlayOpen: () => sideOverlayOpen, getSideCollapsed: () => sideCollapsed, setView: (v) => { view = v; }, setNotesOpen: (v) => { notesOpen = v; }, getCollieStickBottom: () => collieStickBottom, setCollieStickBottom: (v) => { collieStickBottom = !!v; } };\n})();";
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInNewContext(workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__ipadTest;
 const appEl = getEl("#app");
 const sideEl = getEl(".side");

@@ -19,10 +19,13 @@ const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
+const _workerSrc = bundle.readWebAppWorkerJS();
+const _viewerSrc = bundle.readWebAppViewerJS();
+const _allAppSrc = bundle.readWebAllAppJS();
 const threadSrc = bundle.readWebAppThreadJS();
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 
 // ─── 1. Static HTML / CSS / Demo Contracts ───
 for (const [name, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html", demoHtmlSrc]]) {
@@ -45,8 +48,8 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 }
 // Gate split: the in-memory return stack + ← buttons are unconditional; only
 // the synthetic history.pushState/popstate sync stays narrow (<=1000px) gated.
-assert.ok(appSrc.includes("const isDrawerHistorySyncEnabled = () => innerWidth <= DRAWER_HISTORY_MAX_W;"), "web/app.js must gate only drawer history sync to <=1000px");
-assert.ok(!appSrc.includes("DRAWER_RETURN_MAX_W"), "web/app.js must remove the old DRAWER_RETURN_MAX_W memory-stack width gate");
+assert.ok(_allAppSrc.includes("const isDrawerHistorySyncEnabled = () => innerWidth <= DRAWER_HISTORY_MAX_W;"), "web/app.js must gate only drawer history sync to <=1000px");
+assert.ok(!_allAppSrc.includes("DRAWER_RETURN_MAX_W"), "web/app.js must remove the old DRAWER_RETURN_MAX_W memory-stack width gate");
 assert.ok(!/isDrawerReturnStackEnabled\s*=\s*\(\)\s*=>\s*innerWidth/.test(appSrc), "web/app.js must not width-gate the drawer return stack/buttons");
 assert.ok(demoAppSrc.includes("isDrawerHistorySyncEnabled"), "docs/demo/app.js must be synced with the history-sync gate split");
 assert.ok(demoCssSrc.includes(".sd-back:not([hidden]) { display: inline-flex; }"), "docs/demo/app.css must carry the all-width back-button rule");
@@ -417,6 +420,8 @@ const instrumented = appSrc.replace(
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
 
@@ -1074,9 +1079,9 @@ function assertFvBackToWorker() {
     assert.ok(pair[1].includes('"drawer.returnWorker"'), pair[0] + " must define drawer.returnWorker");
     assert.ok(pair[1].includes('"file.subdirAmbiguous"'), pair[0] + " must define file.subdirAmbiguous");
   }
-  assert.ok(appSrc.includes("function captureWorkerReturnTo"), "web/app.js must define captureWorkerReturnTo");
-  assert.ok(appSrc.includes("const DRAWER_KIND_RANK"), "web/app.js must define DRAWER_KIND_RANK");
-  assert.ok(appSrc.includes("X-Collie-Resolved-Path"), "web/app.js must read X-Collie-Resolved-Path");
+  assert.ok(_allAppSrc.includes("function captureWorkerReturnTo"), "web/app.js must define captureWorkerReturnTo");
+  assert.ok(_allAppSrc.includes("const DRAWER_KIND_RANK"), "web/app.js must define DRAWER_KIND_RANK");
+  assert.ok(_allAppSrc.includes("X-Collie-Resolved-Path"), "web/app.js must read X-Collie-Resolved-Path");
   assert.ok(demoAppSrc.includes("captureWorkerReturnTo"), "docs/demo/app.js must be synced with the Worker return capture");
   assert.ok(demoAppSrc.includes("X-Collie-Resolved-Path"), "docs/demo/app.js must be synced with resolved-header handling");
 

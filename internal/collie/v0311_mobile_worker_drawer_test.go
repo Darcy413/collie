@@ -17,6 +17,9 @@ const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
+const _workerSrc = bundle.readWebAppWorkerJS();
+const _viewerSrc = bundle.readWebAppViewerJS();
+const _allAppSrc = bundle.readWebAllAppJS();
 const panelsSrc = bundle.readWebAppPanelsJS();
 const threadSrc = bundle.readWebAppThreadJS();
 
@@ -41,8 +44,8 @@ assert.ok(cssSrc.includes("#td-locate-root, #td-close, #wd-close, #wd-popout, #w
 assert.ok(htmlSrc.includes('id="wd-mp-popout"') && htmlSrc.includes('id="wd-more-btn"') && htmlSrc.includes('id="wd-handle"'), "worker drawer retains #wd-mp-popout full-screen button in More menu and mobile #wd-handle");
 
 // 1d) Mobile keyboard resize pins #wd-thread / #wd-log and refits wdTerm
-assert.ok(appSrc.includes('".viewer, #log, #td-body, #wd-thread, #wd-log"'), "setVH must keep #wd-thread and #wd-log anchored when mobile keyboard opens");
-assert.ok(appSrc.includes("wdScreenPinned") && appSrc.includes("fitWdTerm()"), "setVH must refit worker drawer terminal when mobile keyboard resizes viewport");
+assert.ok(_allAppSrc.includes('".viewer, #log, #td-body, #wd-thread, #wd-log"'), "setVH must keep #wd-thread and #wd-log anchored when mobile keyboard opens");
+assert.ok(_allAppSrc.includes("wdScreenPinned") && _allAppSrc.includes("fitWdTerm()"), "setVH must refit worker drawer terminal when mobile keyboard resizes viewport");
 
 // ─── 2. Runtime VM Tests across Mobile (390x844) & Tablet (768x1024) ───
 function makeClassList() {
@@ -211,6 +214,8 @@ const instrumented = appSrc.replace(
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { renderMemCrewHTML });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
 ctx.__test.mountAppPanelsIfRegistered();

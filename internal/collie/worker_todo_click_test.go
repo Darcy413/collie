@@ -165,11 +165,15 @@ const assert = require("assert/strict");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static HTML / CSS / Demo Parity Contracts ───
 for (const [name, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html", demoHtmlSrc]]) {
@@ -185,7 +189,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(/@media \(pointer: coarse\)[\s\S]*?\.wd-todo-trigger\s*\{\s*min-block-size:\s*36px;\s*height:\s*36px;\s*\}/.test(src), name + " must give coarse-pointer #wd-todo-trigger a 36px touch target");
 }
 for (const sym of ["function parseWorkerTodoMsg(", "function keepThreadPlan("]) {
-  assert.ok(appSrc.includes(sym), "web/app.js must declare " + sym);
+  assert.ok(_allAppSrc.includes(sym), "web/app.js must declare " + sym);
   assert.ok(demoAppSrc.includes(sym), "docs/demo/app.js must stay synced with " + sym);
 }
 
@@ -335,9 +339,9 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const expose = [
   "  globalThis.__wdTodo = {",
-  "    applyPatch, drawThread, drawWdLive, syncWorkerDrawerMeta, resetWdChatStateOnly,",
-  "    extractWorkerTodos, setWdTodoOpen, renderWdPeekNote, openWorkerDrawer, closeWorkerDrawer,",
-  "    openWorkerDrawerStream, loadWdHistory, keepThread, keepThreadPlan,",
+  "    applyPatch, drawThread, syncWorkerDrawerMeta, mountAppWorkerIfRegistered,",
+  "    extractWorkerTodos, openWorkerDrawer, closeWorkerDrawer,",
+  "    openWorkerDrawerStream, keepThread, keepThreadPlan,",
   "    setWorkerEnv: ({ status, ended = false, past = null }) => {",
   "      activeWorkerKey = 'wk-todo'; wdWorkerName = 'wk-todo'; wdPaneId = ended ? '' : 'w2:p1'; wdHistId = past ? past.id : '';",
   "      wdWasLive = !ended; wdComposerOpen = false;",
@@ -351,6 +355,13 @@ const expose = [
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__wdTodo, { drawWdLive, resetWdChatStateOnly, setWdTodoOpen, renderWdPeekNote, loadWdHistory });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+ctx.__wdTodo.mountAppWorkerIfRegistered();
 const T = ctx.__wdTodo;
 const wd = getEl("#wd-thread");
 const trigger = getEl("#wd-todo-trigger");

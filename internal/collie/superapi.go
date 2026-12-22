@@ -326,51 +326,52 @@ type followView struct {
 }
 
 // EndedWorkerIndexEntry carries minimal metadata for ended workers within the
-// 12h snapshot window that fall beyond superDefaultEndedWorkersCap. Heavy text
-// fields (task, last_report, last_error, note, workspace_history) are omitted
-// so /api/super stays compact while sidebar session filtering, task search,
-// inline worker chips, and memory crew links retain 100% fidelity.
+// 12h snapshot window that fall beyond superDefaultEndedWorkersCap (capped at
+// superDefaultEndedWorkerIndexCap on default /api/super and SSE; ?workers=all
+// returns all workers). Redundant constant fields (ended=true, session_key
+// derivable from (machine, session)) are omitted and timestamps use Unix
+// seconds to keep first-frame payloads compact while retaining full sidebar
+// session filtering, task search, inline worker chips, and memory crew links.
 type EndedWorkerIndexEntry struct {
-	Name       string    `json:"name"`
-	Label      string    `json:"label,omitempty"`
-	Kind       string    `json:"kind,omitempty"`
-	Machine    string    `json:"machine,omitempty"`
-	Status     string    `json:"status"`
-	Ended      bool      `json:"ended"`
-	Stopped    bool      `json:"stopped,omitempty"`
-	Aborted    bool      `json:"aborted,omitempty"`
-	Session    string    `json:"session,omitempty"`
-	SessionKey string    `json:"session_key,omitempty"`
-	CreatedBy  string    `json:"created_by,omitempty"`
-	CreatedAt  time.Time `json:"created_at,omitempty"`
-	EndedAt    time.Time `json:"ended_at,omitzero"`
-	Topic      string    `json:"topic,omitempty"`
+	Name      string `json:"name"`
+	Label     string `json:"label,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Machine   string `json:"machine,omitempty"`
+	Status    string `json:"status"`
+	Stopped   bool   `json:"stopped,omitempty"`
+	Aborted   bool   `json:"aborted,omitempty"`
+	Session   string `json:"session,omitempty"`
+	CreatedBy string `json:"created_by,omitempty"`
+	CreatedAt int64  `json:"created_at,omitempty"`
+	EndedAt   int64  `json:"ended_at,omitempty"`
+	Topic     string `json:"topic,omitempty"`
 }
 
-func workerSessionKey(machine, session string) string {
-	if session == "" {
-		return ""
+func unixSecOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
 	}
-	b, _ := json.Marshal([3]string{"", machine, session})
-	return string(b)
+	u := t.Unix()
+	if u <= 0 {
+		return 0
+	}
+	return u
 }
 
 func endedWorkerIndexEntry(cp *Worker) EndedWorkerIndexEntry {
 	return EndedWorkerIndexEntry{
-		Name:       cp.Name,
-		Label:      cp.Label,
-		Kind:       cp.Kind,
-		Machine:    cp.Machine,
-		Status:     cp.Status,
-		Ended:      true,
-		Stopped:    cp.Stopped,
-		Aborted:    isWorkerAborted(cp),
-		Session:    cp.Session,
-		SessionKey: workerSessionKey(cp.Machine, cp.Session),
-		CreatedBy:  cp.CreatedBy,
-		CreatedAt:  cp.CreatedAt,
-		EndedAt:    cp.EndedAt,
-		Topic:      cp.Topic,
+		Name:      cp.Name,
+		Label:     cp.Label,
+		Kind:      cp.Kind,
+		Machine:   cp.Machine,
+		Status:    cp.Status,
+		Stopped:   cp.Stopped,
+		Aborted:   isWorkerAborted(cp),
+		Session:   cp.Session,
+		CreatedBy: cp.CreatedBy,
+		CreatedAt: unixSecOrZero(cp.CreatedAt),
+		EndedAt:   unixSecOrZero(cp.EndedAt),
+		Topic:     cp.Topic,
 	}
 }
 
@@ -378,16 +379,17 @@ const (
 	// Ended workers stay in superView for 12h so sidebar/thread links keep their
 	// short task summaries without shipping multi-kilobyte historical prompts or
 	// final reports on every SSE tick. Default /api/super + SSE caps ended
-	// workers to the 15 most recently active within the 12h window; callers can
-	// opt in to all ended workers via GET /api/super?workers=all, and full
-	// unslimmed details always remain in store and `/api/super/worker/{name}` /
-	// `collie show`.
-	superDefaultEndedWorkersCap   = 15
-	endedWorkerTaskMaxRunes       = 400
-	endedWorkerOldTaskMaxRunes    = 120
-	endedWorkerOldTaskAge         = time.Hour
-	endedWorkerLastReportMaxRunes = 160
-	endedWorkerNoteMaxRunes       = 160
+	// workers to the 15 most recently active within the 12h window (plus up to
+	// 120 compact index entries in EndedWorkerIndex); callers can opt in to all
+	// ended workers via GET /api/super?workers=all, and full unslimmed details
+	// always remain in store and `/api/super/worker/{name}` / `collie show`.
+	superDefaultEndedWorkersCap     = 15
+	superDefaultEndedWorkerIndexCap = 120
+	endedWorkerTaskMaxRunes         = 400
+	endedWorkerOldTaskMaxRunes      = 120
+	endedWorkerOldTaskAge           = time.Hour
+	endedWorkerLastReportMaxRunes   = 160
+	endedWorkerNoteMaxRunes         = 160
 )
 
 func clipWorkerSummaryRunes(s string, maxRunes int) string {
@@ -653,6 +655,9 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 		})
 		v.EndedWorkersOmitted = len(endedWorkers) - superDefaultEndedWorkersCap
 		omitted := endedWorkers[superDefaultEndedWorkersCap:]
+		if len(omitted) > superDefaultEndedWorkerIndexCap {
+			omitted = omitted[:superDefaultEndedWorkerIndexCap]
+		}
 		v.EndedWorkerIndex = make([]EndedWorkerIndexEntry, 0, len(omitted))
 		for _, ow := range omitted {
 			v.EndedWorkerIndex = append(v.EndedWorkerIndex, endedWorkerIndexEntry(ow))

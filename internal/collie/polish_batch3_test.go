@@ -204,8 +204,10 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const workerSrc = bundle.readWebAppWorkerJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 // ─── Static CSS / HTML Contracts ───
@@ -419,7 +421,7 @@ const expose = [
   "    setSup: (s) => { sup = normSup(s); },",
   "    setView: (v) => { view = v; },",
   "    setWorkerCwd: (c) => { wdCurrentCwd = c; },",
-  "    renderWorkerUserBubble, parseUserParts, tlShortenPath, extractWorkerTodos, syncWorkerTodoUI, setWdTodoOpen,",
+  "    renderWorkerUserBubble, parseUserParts, tlShortenPath, extractWorkerTodos, syncWorkerTodoUI, mountAppWorkerIfRegistered,",
   "    localDayKey, daySepLabel, renderSuper,",
   "    openLauncher, setLaunchMode, getLaunchMode: () => launchMode, markKinds,",
   "    setSideCollapsed, computeCollieShiftPx, getSideGlideGen: () => _sideGlideGen,",
@@ -430,6 +432,12 @@ const expose = [
 ].join("\n");
 assert.ok(appSrc.includes(marker), "boot marker present");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__b3, { setWdTodoOpen });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+ctx.__b3.mountAppWorkerIfRegistered();
 const T = ctx.__b3;
 
 // ─── Item 1: Frameless dispatch unification, short paths, floating Todo overlay ───

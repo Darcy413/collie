@@ -925,6 +925,14 @@
     const parts = String(inner || "").split(/[\s·•\/,|｜\-—–+]+/).filter(Boolean);
     return !parts.length || parts.every((p) => META_PAREN_TOKEN_RE.test(p));
   }
+  function normalizeEndedIndexTs(v) {
+    if (typeof v === "number") {
+      if (!Number.isFinite(v) || v <= 0) return "";
+      const d = new Date(v < 1e12 ? v * 1000 : v);
+      return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+    }
+    return typeof v === "string" ? v : "";
+  }
   var _allKnownWorkersCache = null;
   function allKnownWorkers() {
     const ws = Array.isArray(sup?.workers) ? sup.workers : [];
@@ -934,9 +942,16 @@
       && _allKnownWorkersCache.iRef === idx && _allKnownWorkersCache.iLen === idx.length) {
       return _allKnownWorkersCache.list;
     }
-    const list = ws.concat(idx.map((e) => (e && typeof e === "object"
-      ? { ...e, ended: true, task_clipped: true, _indexOnly: true }
-      : null)).filter(Boolean));
+    const list = ws.concat(idx.map((e) => {
+      if (!e || typeof e !== "object") return null;
+      const out = { ...e, ended: true, task_clipped: true, _indexOnly: true };
+      if (!out.session_key && out.session) {
+        out.session_key = JSON.stringify(["", out.machine || "", out.session]);
+      }
+      if (typeof out.created_at === "number") out.created_at = normalizeEndedIndexTs(out.created_at);
+      if (typeof out.ended_at === "number") out.ended_at = normalizeEndedIndexTs(out.ended_at);
+      return out;
+    }).filter(Boolean));
     _allKnownWorkersCache = { wRef: ws, wLen: ws.length, iRef: idx, iLen: idx.length, list };
     return list;
   }

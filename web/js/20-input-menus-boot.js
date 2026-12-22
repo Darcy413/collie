@@ -2235,7 +2235,7 @@
       if (act === "auto") location.hash = "#/prefs";
       if (act === "open-prefs") location.hash = "#/prefs";
       if (act === "open-mobile-connect") openMobileConnectSheet?.();
-      if (act === "quota") window.__collieQuota?.open?.();
+      if (act === "quota") openQuotaPopover();
     } catch (err) { toast(err.message, "attn"); }
   });
 
@@ -3888,7 +3888,7 @@
         });
       }
       connect();
-      window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
+      initQuotaIfLoaded();
       loadHubs();
       checkUpdates();
       if (view === "collie") {
@@ -3926,7 +3926,7 @@
       $("#app").hidden = false;
       setMode(mode);
       connect();
-      window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
+      initQuotaIfLoaded();
       booted = false;
       view = undefined;
       route();
@@ -3995,6 +3995,136 @@
       pendingPeerInvite = "";
       openPeerModal("add", { sub: "scan", inviteRaw: rawInv, refresh: true });
     }
+  }
+
+  var quotaLoadPromise = null;
+  var quotaScriptPromise = null;
+  var quotaOpenSeq = 0;
+  var quotaInited = false;
+  var quotaPendingEvent = null;
+  function initQuotaIfLoaded() {
+    if (!window.__collieQuota?.init) return false;
+    window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
+    quotaInited = true;
+    if (quotaPendingEvent) {
+      const ev = quotaPendingEvent;
+      quotaPendingEvent = null;
+      try { window.__collieQuota?.onEvent?.(ev); } catch {}
+    }
+    return true;
+  }
+  function handleQuotaSSEEvent(parsed) {
+    if (quotaInited && window.__collieQuota?.onEvent) {
+      window.__collieQuota.onEvent(parsed);
+      return;
+    }
+    quotaPendingEvent = parsed;
+    if (window.__collieQuota?.onEvent && isQuotaStyleReady()) {
+      initQuotaIfLoaded();
+    }
+  }
+  function isQuotaStyleReady() {
+    const existing = document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
+    return !!(existing && (existing.dataset?.loaded === "1" || existing.sheet));
+  }
+  function loadQuotaStyle(url) {
+    const existing = document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
+    if (existing) {
+      if (existing.dataset?.loaded === "1" || existing.sheet) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        existing.addEventListener("load", () => { if (existing.dataset) existing.dataset.loaded = "1"; resolve(); }, { once: true });
+        existing.addEventListener("error", () => {
+          try { existing.remove?.(); } catch {}
+          reject(new Error("quota.css failed"));
+        }, { once: true });
+      });
+    }
+    return new Promise((resolve, reject) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = url;
+      if (link.dataset) link.dataset.quotaCss = "1";
+      link.addEventListener("load", () => { if (link.dataset) link.dataset.loaded = "1"; resolve(); }, { once: true });
+      link.addEventListener("error", () => {
+        try { link.remove?.(); } catch {}
+        reject(new Error("quota.css failed"));
+      }, { once: true });
+      const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
+      if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
+      else (document.head || document.documentElement).appendChild(link);
+    });
+  }
+  function loadQuotaScript(url) {
+    if (window.__collieQuota?.open) return Promise.resolve(window.__collieQuota);
+    if (quotaScriptPromise) return quotaScriptPromise;
+    const sp = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = url;
+      script.async = true;
+      script.addEventListener("load", () => {
+        if (window.__collieQuota?.open) resolve(window.__collieQuota);
+        else {
+          try { script.remove?.(); } catch {}
+          reject(new Error("quota.js unavailable"));
+        }
+      }, { once: true });
+      script.addEventListener("error", () => {
+        try { script.remove?.(); } catch {}
+        reject(new Error("quota.js failed"));
+      }, { once: true });
+      (document.head || document.body || document.documentElement).appendChild(script);
+    }).finally(() => {
+      if (quotaScriptPromise === sp) quotaScriptPromise = null;
+    });
+    quotaScriptPromise = sp;
+    return sp;
+  }
+  function ensureQuotaLoaded() {
+    if (window.__collieQuota?.open && isQuotaStyleReady()) {
+      if (!quotaInited) initQuotaIfLoaded();
+      return Promise.resolve(window.__collieQuota);
+    }
+    if (quotaLoadPromise) return quotaLoadPromise;
+    const cssUrl = versionedLazyAssetUrl("quota.css", "css");
+    const jsUrl = versionedLazyAssetUrl("quota.js", "js");
+    const p = Promise.all([loadQuotaStyle(cssUrl), loadQuotaScript(jsUrl)])
+      .then(([, apiObj]) => {
+        const q = apiObj || window.__collieQuota;
+        if (!q?.open) throw new Error("quota unavailable");
+        if (!isQuotaStyleReady()) throw new Error("quota.css failed");
+        if (!quotaInited) initQuotaIfLoaded();
+        return q;
+      })
+      .finally(() => {
+        if (quotaLoadPromise === p) quotaLoadPromise = null;
+      });
+    quotaLoadPromise = p;
+    return p;
+  }
+  function openQuotaPopover(triggerEl) {
+    if (window.__collieQuota?.open && isQuotaStyleReady()) {
+      if (!quotaInited) initQuotaIfLoaded();
+      window.__collieQuota.open(triggerEl);
+      return Promise.resolve(true);
+    }
+    const seq = ++quotaOpenSeq;
+    return ensureQuotaLoaded().then(() => {
+      if (seq !== quotaOpenSeq) return false;
+      window.__collieQuota?.open?.(triggerEl);
+      return true;
+    }).catch(() => {
+      if (seq === quotaOpenSeq) {
+        toast(tx("common.quotaLoadFailed", "订阅额度组件加载失败，请重试"), "attn");
+      }
+      return false;
+    });
+  }
+  for (const qSel of ["#nav-quota", "#rail-quota", "#t-quota", "#super-quota-alert"]) {
+    $(qSel)?.addEventListener("click", (e) => {
+      if (window.__collieQuota?.open && quotaInited && isQuotaStyleReady()) return;
+      e.preventDefault();
+      openQuotaPopover(e.currentTarget);
+    });
   }
 
   var shareCardLoadPromise = null;
@@ -4225,7 +4355,14 @@
       script.src = jsUrl;
       script.async = true;
       script.addEventListener("load", () => {
-        const apiObj = mountFn();
+        let apiObj = null;
+        try {
+          apiObj = mountFn();
+        } catch (err) {
+          try { script.remove?.(); } catch {}
+          reject(err);
+          return;
+        }
         if (apiObj) resolve(apiObj);
         else {
           try { script.remove?.(); } catch {}
@@ -4426,6 +4563,246 @@
     })).catch(() => {
       if (!opts.silent && (!opts.guarded || seq === _threadActionSeq)) {
         toast(tx("common.threadLoadFailed", "话题抽屉加载失败，请重试"), "attn");
+      }
+      return false;
+    });
+  }
+
+  var _workerApi = null;
+  var _workerLoadPromise = null;
+  var _workerActionSeq = 0;
+  function cancelPendingLazyWorkerOpen() {
+    _workerActionSeq++;
+  }
+  function buildAppWorkerHost() {
+    return {
+      fn: {
+        $, DrawerShell, SKELETON, TERM_MAX_ROWS, TERM_MIN_ROWS, TERM_SCROLLBACK, agentLabelOf,
+        allKnownEntries, anchorPopover, api, applyColliePos, applyDrawerReturnOnOpen, applyPatch,
+        archiveForWorker, armThreadBottomPin, askHTML, beginCollieLayoutLock, bindComposer,
+        bindDrawerSheetDrag, bindTermScrollUX, bindTermUX, bindThreadScrollPinAbort,
+        blockedWorkerLabel, cancelBriefAutoCollapse, cancelPendingLazyThreadOpen,
+        cancelThreadScrollPin, cancelThreadStreamPacer, captureColliePos, captureCollieVisualShift,
+        captureDesktopDrawerMetrics, captureDrawerResizeSnapshot, captureWdSkelOpacity, cleanLabel,
+        cleanLog, cleanTopicText, clearDrawerReturnStack, clearEarlierLoadTimers, clearKbFlip,
+        clearMobileSheetOpen, clearPopoverAnchorStyles, clearPreStagedDesktopDrawer,
+        clearSheetDismissMotion, clearSheetWillChange, clearStartupFallback,
+        clearThreadEarlierCache, clearWdContentReveal, clearWdSkelVeil, clearWdSwitchFade,
+        closeCollieMenus, closeDirPick, closeFilePane, closeLiveSession, closePick,
+        closeThreadDrawer, collectTransferFiles, computeCollieShiftPx, computeReplyThreads,
+        computeScreenDelta, computeWorkerThreadMap, copyText, curLang, curWdMode, darkMQ,
+        disarmInterrupt, drawThread, drawerDefaultW, drawerDragMaxW, drawerGripWideCut,
+        earlierCursor, effectiveAgentLastError, effectiveAgentRetryCount,
+        ensureDockedSidebarInteractive, ensureXterm, entryKey, esClosedState, esc,
+        extractCleanIntent, extractHtmlDataImages, extractWorkerTargetFromEl, find,
+        findCachedPrefixOverlap, findWorkerForPane, finishDrawerGlide, firstCleanThreadLine,
+        flushPendingUnreadAnchor, flushThreadStreamPacer, formatRunModelDisplay,
+        formatWorkerRetryStatusLabel, getHistIndex, getThreadEarlierCache, getWorkerLookup,
+        hasModelCatalog, histName, holdScrimImmediate, hubOf, hydrateRichContent, isActiveWorker,
+        isAgentPendingAskVisible, isAnyRightDrawerOpen, isApiErrorAssistantMsg,
+        isDesktopDrawerViewport, isDirtyHistTitle, isKbFlipActive, isLayoutGliding, isLoginVisible,
+        isMatureLiveWorker, isOverlaySidebarViewport, isWideNotesViewport, isWorker,
+        isWorkerAborted, keepThread, keepThreadEarlier, keepThreadPlan, loadHistory, machineName,
+        mainColWidthChangesForDrawer, markPaneSeen, markProgrammaticScroll, md, mdCache,
+        modelInfoResolved, modelsFor, mountOrPatchAskBox, nearBottom, normModelKind,
+        normTranscriptKind, normalizeAskSilencedStatus, normalizeEffortValue, openES,
+        openSafeExternalUrl, openThreadDrawer, openThreadFromAnywhere, paneOf, paneURL,
+        parkOffscreenSuperRows, parseCreatedMs, parseSafeExternalUrl, peekDrawerReturn,
+        pinPopoverForClose, playDesktopDrawerClose, playDrawerTransition, playMobileSheetOpen,
+        playMobileSheetSwap, playOverlaySheetClose, pluginLabelOf, popDrawerReturnStack,
+        preStageDesktopDrawer, prefs, promoteSheetWillChange, reconcileMobileViewportAfterReturn,
+        recordStartupLog, releasePopoverClosePin, renderEngineModelBadge, renderPendingBar,
+        renderPlainShellFallback, renderSide, renderStartupPlaceholder, renderWorkerTaskBriefHtml,
+        resetDrawerMotion, resetEarlier, resolveEffectiveWorkerStatus, resolveReturnThreadTitle,
+        resolveStartupLogAlert, resolveThread, resolveThreadLiveContext, resolveWorkerRunTuple,
+        resolvedPostSideW, route, runDesktopDrawerGlide, scheduleStartupFallback,
+        scheduleUnparkSuperRows, scroller, seen, sendMessageToPane, sendToTargetPane,
+        setAppDrawerW, setHTML, setSideOverlayOpen, setText, setUnifiedDrawerWide,
+        splitLiveTailMeta, stick, stopStreamBottomFollow, stopTlLiveTicker, store,
+        submitAskFreeform, syncAppDrawerClasses, syncDrawerBackButtons, syncExpandedPrompts,
+        syncNotebookVisibility, syncQuotaContext, syncRootVHNow, syncScreenOverflowX,
+        syncSideActive, syncStartupStatus, syncStartupTask, syncSuperAskFromLive,
+        syncTlLiveWhisper, termCursorBlink, termFrameWraps, termTheme, threadCache, threadMsgs,
+        threadPlanCache, tilde, title, toast, transcriptKey, triggerArmedInterrupt,
+        triggerWdContentReveal, triggerWdSwitchFade, trimDrawerReturnToKind, tx,
+        typeIntoSpecificPane, unifiedDrawerW, updateTermFrameWraps, viewScroller, wdDrawer,
+        wdModelEl, wdMoreState, wdThreadEl, when, workerHist, workerLabelOf, workerMsgsRawSig,
+      },
+      s: {
+        get _drawerGlideState() { return _drawerGlideState; },
+        get _lastDrawerW() { return _lastDrawerW; },
+        get _lastWorkerW() { return _lastWorkerW; }, set _lastWorkerW(v) { _lastWorkerW = v; },
+        get _parkedSuperRows() { return _parkedSuperRows; },
+        get activeThreadRoot() { return activeThreadRoot; },
+        get activeWorkerKey() { return activeWorkerKey; },
+        get closeSuperSearchFn() { return closeSuperSearchFn; },
+        get closeTermLinkMenu() { return closeTermLinkMenu; },
+        get collieLayoutLock() { return collieLayoutLock; },
+        get collieMenuOpen() { return collieMenuOpen; },
+        get dirCtx() { return dirCtx; },
+        get drawerReturnStack() { return drawerReturnStack; },
+        get drawerWide() { return drawerWide; },
+        get hist() { return hist; },
+        get hubs() { return hubs; },
+        get notesOpen() { return notesOpen; },
+        get pendingOpen() { return pendingOpen; }, set pendingOpen(v) { pendingOpen = v; },
+        get pendingOpenWorker() { return pendingOpenWorker; }, set pendingOpenWorker(v) { pendingOpenWorker = v; },
+        get pickOpen() { return pickOpen; },
+        get preXtermWdFrame() { return preXtermWdFrame; }, set preXtermWdFrame(v) { preXtermWdFrame = v; },
+        get rootVHSyncPending() { return rootVHSyncPending; },
+        get rootVHSyncTimer() { return rootVHSyncTimer; },
+        get showRaw() { return showRaw; }, set showRaw(v) { showRaw = v; },
+        get sideOverlayOpen() { return sideOverlayOpen; },
+        get sideRenderedOnce() { return sideRenderedOnce; },
+        get state() { return state; },
+        get sup() { return sup; },
+        get superSearchOpen() { return superSearchOpen; },
+        get view() { return view; },
+        get wdArchiveOnly() { return wdArchiveOnly; },
+        get wdComposerOpen() { return wdComposerOpen; }, set wdComposerOpen(v) { wdComposerOpen = v; },
+        get wdFromThread() { return wdFromThread; }, set wdFromThread(v) { wdFromThread = v; },
+        get wdHistId() { return wdHistId; }, set wdHistId(v) { wdHistId = v; },
+        get wdLastLive() { return wdLastLive; }, set wdLastLive(v) { wdLastLive = v; },
+        get wdLastLivePaneId() { return wdLastLivePaneId; }, set wdLastLivePaneId(v) { wdLastLivePaneId = v; },
+        get wdLastLiveTitle() { return wdLastLiveTitle; }, set wdLastLiveTitle(v) { wdLastLiveTitle = v; },
+        get wdMode() { return wdMode; },
+        get wdPaneId() { return wdPaneId; },
+        get wdPeekMode() { return wdPeekMode; }, set wdPeekMode(v) { wdPeekMode = v; },
+        get wdScrollRestoreActive() { return wdScrollRestoreActive; }, set wdScrollRestoreActive(v) { wdScrollRestoreActive = v; },
+        get wdScrollRestoreGen() { return wdScrollRestoreGen; }, set wdScrollRestoreGen(v) { wdScrollRestoreGen = v; },
+        get wdStream() { return wdStream; }, set wdStream(v) { wdStream = v; },
+        get wdStreamRetryAttempt() { return wdStreamRetryAttempt; }, set wdStreamRetryAttempt(v) { wdStreamRetryAttempt = v; },
+        get wdStreamRetryTimer() { return wdStreamRetryTimer; }, set wdStreamRetryTimer(v) { wdStreamRetryTimer = v; },
+        get wdTaskNote() { return wdTaskNote; }, set wdTaskNote(v) { wdTaskNote = v; },
+        get wdTaskTitle() { return wdTaskTitle; }, set wdTaskTitle(v) { wdTaskTitle = v; },
+        get wdTerm() { return wdTerm; }, set wdTerm(v) { wdTerm = v; },
+        get wdWasLive() { return wdWasLive; }, set wdWasLive(v) { wdWasLive = v; },
+        get wdWorkerName() { return wdWorkerName; },
+      },
+    };
+  }
+  function mountAppWorkerIfRegistered() {
+    if (_workerApi) return _workerApi;
+    if (typeof window.__collieRegisterWorker === "function") {
+      _workerApi = window.__collieRegisterWorker(buildAppWorkerHost());
+    }
+    return _workerApi;
+  }
+  function isAppWorkerLoaded() {
+    return !!mountAppWorkerIfRegistered();
+  }
+  function ensureAppWorkerLoaded() {
+    if (mountAppWorkerIfRegistered()) return Promise.resolve(_workerApi);
+    if (_workerLoadPromise) return _workerLoadPromise;
+    const p = loadLazyScriptBundle("app-worker.js", mountAppWorkerIfRegistered).finally(() => {
+      if (_workerLoadPromise === p) _workerLoadPromise = null;
+    });
+    _workerLoadPromise = p;
+    return p;
+  }
+  function runLazyWorkerAction(methodName, args, opts = {}) {
+    if (typeof cancelParkedSuperTimer === "function") cancelParkedSuperTimer();
+    const apiObj = mountAppWorkerIfRegistered();
+    if (apiObj && typeof apiObj[methodName] === "function") {
+      return apiObj[methodName](...args);
+    }
+    const seq = ++_workerActionSeq;
+    return ensureAppWorkerLoaded().then((loaded) => yieldLazyOpenFrame().then(() => {
+      if (opts.guarded && seq !== _workerActionSeq) return false;
+      return loaded?.[methodName]?.(...args);
+    })).catch(() => {
+      if (!opts.silent && (!opts.guarded || seq === _workerActionSeq)) {
+        toast(tx("common.workerLoadFailed", "任务抽屉加载失败，请重试"), "attn");
+      }
+      return false;
+    });
+  }
+
+  var _viewerApi = null;
+  var _viewerLoadPromise = null;
+  var _viewerFileActionSeq = 0;
+  var _viewerLightboxActionSeq = 0;
+  function cancelPendingLazyFileOpen() {
+    _viewerFileActionSeq++;
+  }
+  function cancelPendingLazyLightboxOpen() {
+    _viewerLightboxActionSeq++;
+  }
+  function cancelPendingLazyViewerOpen() {
+    _viewerFileActionSeq++;
+    _viewerLightboxActionSeq++;
+  }
+  function buildAppViewerHost() {
+    return {
+      fn: {
+        $, CSV_EXT, CSV_MAX_PARSE_ROWS, CSV_NUM_RE, CSV_PAGE_SIZE, FILE_COPY_MAX, FILE_DL_MAX, HL_MAX_BYTES, HL_MAX_LINES,
+        HTML_EXT, HTML_SANDBOX_ATTR, IMG_EXT, IMG_TYPE, MD_EXT, TSV_EXT, VIDEO_EXT, applyThumbSrc,
+        authFetch, baseFileName, bindVideoSource, buildFileOpenCandidates,
+        buildSandboxedCardSrcdoc, cleanAttachName, clearFileGalleryImgFailed, clearThumbRetry,
+        closeFilePane, collectNotebookImageGallery, currentDrawerHistoryDepth, currentVisualTheme,
+        detectCodeLang, esc, evictThumbsLRU, fetchHtmlFileCandidates, fileContextMachine,
+        fileRelContextFromOpts, fileRelQuerySuffix, fileTries, findFile, findFileCandidates,
+        fmtSize, goBack, highlightCode, htmlFileURL, hubOf, hydrateRichContent, imgMime,
+        isDrawerHistorySyncEnabled, isStandaloneMode, lbTabProtected, lightbox, machineName,
+        markProgrammaticScroll, md, narrow, openSandboxedHtmlWindow, parseDelimitedTable,
+        probeVideoFileCandidates, pushDrawerHistoryDepth, restoreSimpleScroll, routeReq, scroller,
+        seen, serializeSvgForExport, showFilePane, showLogin, supportsTopLayerExit,
+        syncActiveFileMarks, syncElVH, thumbDims, thumbMeta, thumbs, toast, totalDrawerReturnDepth,
+        triggerBlobDownload, tx, viewScroller, wideFileHash,
+      },
+      s: {
+        get drawerHistoryGen() { return drawerHistoryGen; }, set drawerHistoryGen(v) { drawerHistoryGen = v; },
+        get drawerReturnStack() { return drawerReturnStack; },
+        get fileNavStack() { return fileNavStack; }, set fileNavStack(v) { fileNavStack = v; },
+        get fileSeq() { return fileSeq; }, set fileSeq(v) { fileSeq = v; },
+        get fileUrl() { return fileUrl; }, set fileUrl(v) { fileUrl = v; },
+        get fvCur() { return fvCur; }, set fvCur(v) { fvCur = v; },
+        get fvLastMachine() { return fvLastMachine; }, set fvLastMachine(v) { fvLastMachine = v; },
+        get fvLastReqPath() { return fvLastReqPath; }, set fvLastReqPath(v) { fvLastReqPath = v; },
+        get lbTempUrl() { return lbTempUrl; }, set lbTempUrl(v) { lbTempUrl = v; },
+        get navCur() { return navCur; },
+        get rvCur() { return rvCur; }, set rvCur(v) { rvCur = v; },
+        get state() { return state; },
+        get view() { return view; },
+        get wideFileUrl() { return wideFileUrl; }, set wideFileUrl(v) { wideFileUrl = v; },
+        get wideSeq() { return wideSeq; }, set wideSeq(v) { wideSeq = v; },
+      },
+    };
+  }
+  function mountAppViewerIfRegistered() {
+    if (_viewerApi) return _viewerApi;
+    if (typeof window.__collieRegisterViewer === "function") {
+      _viewerApi = window.__collieRegisterViewer(buildAppViewerHost());
+    }
+    return _viewerApi;
+  }
+  function isAppViewerLoaded() {
+    return !!mountAppViewerIfRegistered();
+  }
+  function ensureAppViewerLoaded() {
+    if (mountAppViewerIfRegistered()) return Promise.resolve(_viewerApi);
+    if (_viewerLoadPromise) return _viewerLoadPromise;
+    const p = loadLazyScriptBundle("app-viewer.js", mountAppViewerIfRegistered).finally(() => {
+      if (_viewerLoadPromise === p) _viewerLoadPromise = null;
+    });
+    _viewerLoadPromise = p;
+    return p;
+  }
+  function runLazyViewerAction(methodName, args, opts = {}) {
+    if (typeof cancelParkedSuperTimer === "function") cancelParkedSuperTimer();
+    const apiObj = mountAppViewerIfRegistered();
+    if (apiObj && typeof apiObj[methodName] === "function") {
+      return apiObj[methodName](...args);
+    }
+    const isLb = opts.channel === "lightbox";
+    const seq = isLb ? ++_viewerLightboxActionSeq : ++_viewerFileActionSeq;
+    const isCurrent = () => (isLb ? seq === _viewerLightboxActionSeq : seq === _viewerFileActionSeq);
+    return ensureAppViewerLoaded().then((loaded) => yieldLazyOpenFrame().then(() => {
+      if (opts.guarded && !isCurrent()) return false;
+      return loaded?.[methodName]?.(...args);
+    })).catch(() => {
+      if (!opts.silent && (!opts.guarded || isCurrent())) {
+        toast(tx("common.viewerLoadFailed", "预览组件加载失败，请重试"), "attn");
       }
       return false;
     });

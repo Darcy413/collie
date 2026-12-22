@@ -199,12 +199,16 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static & docs/demo zero-drift contracts ───
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const sym of ["function alignForwardTurnOverlap(", "function appendStreamTurns(", "hasMountedSame", "prevChunkState"]) {
     assert.ok(src.includes(sym), name + " must include " + sym);
   }
@@ -616,7 +620,7 @@ function createHarness({ desktop = true } = {}) {
   const expose = [
     "  globalThis.__sw = {",
     "    openWorkerDrawer, closeWorkerDrawer, openChat, drawThread, tlTurnDataSig, groupThreadMsgs,",
-    "    getThreadTurnNodes, threadCache, wdHistoryEarlier,",
+    "    getThreadTurnNodes, threadCache, mountAppWorkerIfRegistered,",
     "    setView: (v, cur = null) => { view = v; current = cur; },",
     "    setState: (s) => { state = { ok: true, machines: [], agents: [], shells: [], ...s }; },",
     "    setSup: (s) => { sup = { router: { alive: true, status: 'idle' }, entries: [], workers: [], ...s }; },",
@@ -625,6 +629,13 @@ function createHarness({ desktop = true } = {}) {
     "})();",
   ].join("\n");
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__sw, { wdHistoryEarlier });\n  return __workerExport;\n};"),
+    ctx,
+    { filename: "web/app-worker.js" }
+  );
+  vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+  ctx.__sw.mountAppWorkerIfRegistered();
 
   const flushMicrotasks = () => { while (microtasks.length) microtasks.shift()(); };
   const flushRAF = (n = 1) => {

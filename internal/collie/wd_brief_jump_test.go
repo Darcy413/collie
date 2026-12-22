@@ -14,11 +14,15 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static & docs/demo sync contracts ───
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("function shouldAutoExpandStartupBrief("), name + " must define shouldAutoExpandStartupBrief");
   assert.ok(src.includes("function isMatureLiveWorker("), name + " must define isMatureLiveWorker");
   assert.ok(src.includes("_hadRealProgress"), name + " must track _hadRealProgress across SSE resets");
@@ -423,6 +427,8 @@ function createHarness({ width = 1194, height = 834, coarse = true, hoverNone = 
     "  globalThis.__test = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setHist: (h) => { hist = h; }, openWorkerDrawer, closeWorkerDrawer, drawThread, threadCache, keepThread };\n})();",
   );
   vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 
   function flushRAF(rounds = 1) {
     for (let i = 0; i < rounds; i++) {
@@ -820,7 +826,11 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 
 function createEarlierHarness() {
   let nowMs = 1000;
@@ -1229,6 +1239,8 @@ function createEarlierHarness() {
   const marker = "})();";
   const cut = appSrc.lastIndexOf(marker);
   vm.runInContext(appSrc.slice(0, cut) + exportHook + appSrc.slice(cut), ctx, { filename: "web/app.js" });
+  vm.runInContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
   ctx.CollieI18n.setLang("zh-CN", { persist: false });
 
   async function flushMicrotasks(n = 24) {

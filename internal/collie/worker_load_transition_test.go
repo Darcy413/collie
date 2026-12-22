@@ -14,9 +14,13 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static CSS & Demo Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -37,7 +41,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(src.includes("#wd-thread.is-content-reveal [data-wd-reveal]") && src.includes("#wd-thread.is-switching-load") && src.includes(".wd-skel-veil,"), name + " reduced-motion must disable unit reveal, switch-dim, and veil animations");
 }
 
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("function clearWdSkelVeil(") && src.includes("function spawnWdSkelVeil(") && src.includes("function prepareWdColdLoad(") && src.includes("function applyWdRevealStagger("), name + " must include cross-dissolve veil, staggered pure-GPU reveal, and cold-load transition helpers");
   assert.ok(src.includes("a.item[data-side-worker]") && src.includes("a.sr-agent[data-rail-worker]"), name + " prefetch selector must cover sidebar and collapsed rail worker entries");
 }
@@ -247,12 +251,19 @@ function createHarness(opts = {}) {
     "    setHist: (h) => { hist = h; },",
     "    setView: (v) => { view = v; },",
     "    quietOnboarding: () => { onb.loadState = \"fail\"; onb.fetchSeq += 1; },",
-    "    openWorkerDrawer, closeWorkerDrawer, extractWorkerTargetFromEl, prefetchWdFromTarget,",
+    "    openWorkerDrawer, closeWorkerDrawer, extractWorkerTargetFromEl, mountAppWorkerIfRegistered,",
     "    threadCache,",
     "  };",
     "})();",
   ].join("\n");
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__wdLoadTest, { prefetchWdFromTarget });\n  return __workerExport;\n};"),
+    ctx,
+    { filename: "web/app-worker.js" }
+  );
+  vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+  ctx.__wdLoadTest.mountAppWorkerIfRegistered();
 
   const advance = (ms) => {
     const target = nowMs + ms;

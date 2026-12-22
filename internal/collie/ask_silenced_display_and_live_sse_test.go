@@ -389,8 +389,11 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
-const webAppSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const webAppSrc = bundle.readWebAppJS();
+const webWorkerSrc = bundle.readWebAppWorkerJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoWorkerSrc = fs.readFileSync("docs/demo/app-worker.js", "utf8");
 
 // Verify cache.js preserves ask_silenced on both workers and agents.
 {
@@ -655,12 +658,18 @@ async function runSuite(dir, appSrc) {
     "  setActiveWorker: (key, name, paneId) => { activeWorkerKey = key; wdWorkerName = name; wdPaneId = paneId; wdWasLive = !!paneId; }," +
     "  resolveEffectiveWorkerStatus, effectiveAgentStatus, workerStatus, workerBusy, hasActiveWork," +
     "  workerStateFingerprint, itemSpec, herdStateOf, renderHead, drawLive," +
-    "  syncWorkerDrawerMeta, renderWdPeekNote, drawWdLive, resolveThreadLiveContext," +
+    "  syncWorkerDrawerMeta, mountAppWorkerIfRegistered, resolveThreadLiveContext," +
     "  blockedAskPendingItems, unifiedPendingCount, syncSuperAskFromLive, loadSuperAsk, toast, notifyTransitions," +
     "  getSuperAsks: () => pqAsksMap()," +
     "};\n" +
     appSrc.slice(idx + marker.length);
   vm.runInContext(patched, ctx);
+  const wSrc = label === "docs/demo" ? demoWorkerSrc : webWorkerSrc;
+  vm.runInContext(
+    wSrc.replace("  return __workerExport;\n};", "  Object.assign(window.__T, { renderWdPeekNote, drawWdLive });\n  return __workerExport;\n};"),
+    ctx
+  );
+  sandbox.__T.mountAppWorkerIfRegistered();
   const T = sandbox.__T;
   const toastsEl = getEl("#toasts");
   const wdStatusEl = getEl("#wd-status");

@@ -18,6 +18,9 @@ const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
+const _workerSrc = bundle.readWebAppWorkerJS();
+const _viewerSrc = bundle.readWebAppViewerJS();
+const _allAppSrc = bundle.readWebAllAppJS();
 const panelsSrc = bundle.readWebAppPanelsJS();
 const threadSrc = bundle.readWebAppThreadJS();
 
@@ -35,7 +38,7 @@ assert.ok(cssSrc.includes("grid-template-columns: var(--side-w) minmax(0, 1fr) v
 // 1b) Zero-double-jitter desktop drawer glide staging + GPU transform transitions
 assert.ok(cssSrc.includes("@keyframes sd-enter") && cssSrc.includes("@keyframes sd-close") && cssSrc.includes(".is-drawer-opening"), "desktop drawer open/close restores zero-jitter .is-drawer-opening staging with GPU keyframes fallback");
 assert.ok(cssSrc.includes("has-drawer-col-cap"), "narrow desktop column cap restored for zero mid-glide reflow");
-assert.ok(appSrc.includes("const playDrawerTransition =") && appSrc.includes("function playDesktopDrawerClose(") && appSrc.includes("function runDesktopDrawerGlide("), "desktop drawer open/close restores runDesktopDrawerGlide with CSS fallback");
+assert.ok(_allAppSrc.includes("const playDrawerTransition =") && _allAppSrc.includes("function playDesktopDrawerClose(") && _allAppSrc.includes("function runDesktopDrawerGlide("), "desktop drawer open/close restores runDesktopDrawerGlide with CSS fallback");
 
 // 1c) Minimalist sticky-note header (小本本 + date + ×) + section-1 inline slash toggle 话题 / 书签
 assert.ok(!htmlSrc.includes('id="collie-threads-btn"'), "drops duplicate top-bar 话题线 button");
@@ -225,6 +228,8 @@ const instrumented = appSrc.replace(
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
@@ -372,7 +377,7 @@ getEl("#live-list").dispatch("click", { target: liveWorkerTarget, button: 0 });
 assert.equal(getEl("#app").classList.contains("has-worker"), true, "selecting worker from expanded sidebar opens right 3-in-1 worker drawer");
 
 // 2g) Left-slot coexistence at 1440px: expanding sidebar hides left-slot notebook; clicking 小本本 reopens left notebook & auto-collapses sidebar while keeping right drawer open; closing drawer restores right slot & sidebar
-assert.ok(!appSrc.includes('closeWorkerDrawer({ immediate: true });\n      if ($("#app")?.classList?.contains("has-file")) closeFilePane({ immediate: true });'), "notesBtn must not hard-cut open right drawer with immediate:true");
+assert.ok(!_allAppSrc.includes('closeWorkerDrawer({ immediate: true });\n      if ($("#app")?.classList?.contains("has-file")) closeFilePane({ immediate: true });'), "notesBtn must not hard-cut open right drawer with immediate:true");
 assert.equal(getEl("#v-collie").classList.contains("notes-left"), true, "opening worker drawer moves notebook to left slot");
 T.setSideCollapsed(false);
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "expanding left sidebar closes left-docked notebook (never 4 cols)");

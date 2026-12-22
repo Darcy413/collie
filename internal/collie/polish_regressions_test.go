@@ -300,6 +300,7 @@ const assert = require("node:assert/strict");
 const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
+const workerSrc = bundle.readWebAppWorkerJS();
 const allAppSrc = bundle.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAllAppSrc = bundle.readDemoAllAppJS();
@@ -338,8 +339,7 @@ const patchedSrc = appSrc.replace(
   "    setCurrent: (c) => { current = c; },\n" +
   "    openWorkerDrawer,\n" +
   "    closeWorkerDrawer,\n" +
-  "    drawWdLive,\n" +
-  "    renderWdPeekNote,\n" +
+  "    mountAppWorkerIfRegistered,\n" +
   "    syncWorkerDrawerMeta,\n" +
   "    drawLive,\n" +
   "    renderHead,\n" +
@@ -468,6 +468,11 @@ sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(patchedSrc, sandbox);
+vm.runInContext(
+  workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__polish, { drawWdLive, renderWdPeekNote });\n  return __workerExport;\n};"),
+  sandbox
+);
+sandbox.__polish.mountAppWorkerIfRegistered();
 const T = sandbox.__polish;
 assert.ok(T, "polish test harness must initialize");
 

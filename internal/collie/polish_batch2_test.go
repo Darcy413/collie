@@ -818,8 +818,10 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
-const appSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
-const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppCSS(rootDir);
+const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(rootDir);
+const workerSrc = bundle.readWebAppWorkerJS(rootDir);
+const cssSrc = bundle.readWebAppCSS(rootDir);
 
 assert.ok(cssSrc.includes("a.event, button.event { cursor: pointer;"), "a.event must declare cursor: pointer");
 assert.ok(cssSrc.includes(".event.has-chev { grid-template-columns:"), ".event.has-chev must use 4-col grid for subtle chevron");
@@ -992,6 +994,7 @@ const probe =
   "  getActiveWorkerKey: () => activeWorkerKey,\n" +
   "};\n";
 vm.runInNewContext(appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n"), ctx, { filename: "web/app.js" });
+vm.runInNewContext(workerSrc, ctx, { filename: "web/app-worker.js" });
 const T = ctx.__EV;
 
 const nowIso = "2026-12-02T06:00:00Z";
@@ -1111,8 +1114,10 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
-const appSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
-const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppCSS(rootDir);
+const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(rootDir);
+const workerSrc = bundle.readWebAppWorkerJS(rootDir);
+const cssSrc = bundle.readWebAppCSS(rootDir);
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
 assert.ok(cssSrc.includes(".compact-sep > summary.compact-sep-sum") && cssSrc.includes("list-style: none"), "CSS styles .compact-sep disclosure");
@@ -1193,6 +1198,7 @@ ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
 
 const probe = "\nwindow.__CMP = { drawThread, groupThreadMsgs, isCompactContinuationMsg, parseWorkerPromptEnvelope };\n";
 vm.runInNewContext(appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n"), ctx, { filename: "web/app.js" });
+vm.runInNewContext(workerSrc, ctx, { filename: "web/app-worker.js" });
 const T = ctx.__CMP;
 
 // Also verify Task 1 frontend envelope parser for new & legacy worker follow-ups

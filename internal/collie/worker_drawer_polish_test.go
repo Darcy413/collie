@@ -15,11 +15,15 @@ const assert = require("assert/strict");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 // ─── 1. Static HTML / CSS / i18n / Demo Sync Contracts ───
@@ -51,11 +55,11 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 
 assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay synced");
 for (const sym of ["function tlFormatCompactDurMs(", "function wdCompactCwdLabel("]) {
-  assert.ok(appSrc.includes(sym), "web/app.js must declare hoisted " + sym);
+  assert.ok(_allAppSrc.includes(sym), "web/app.js must declare hoisted " + sym);
   assert.ok(demoAppSrc.includes(sym), "docs/demo/app.js must stay synced with " + sym);
 }
 for (const removed of ["wdInlinePlanShown", "computeWdInlinePlanState", "renderWdInlinePlanHtml", "isWdLastTurnShortBody"]) {
-  assert.ok(!appSrc.includes(removed), "web/app.js must remove inline step rail symbol " + removed);
+  assert.ok(!_allAppSrc.includes(removed), "web/app.js must remove inline step rail symbol " + removed);
   assert.ok(!demoAppSrc.includes(removed), "docs/demo/app.js must remove inline step rail symbol " + removed);
 }
 
@@ -187,8 +191,8 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const expose = [
   "  globalThis.__wdPolish = {",
-  "    drawThread, syncWorkerDrawerMeta, syncWorkerComposerUI, openWorkerDrawer, closeWorkerDrawer,",
-  "    wdCompactCwdLabel, tlFormatCompactDurMs, refreshAllForLang,",
+  "    drawThread, syncWorkerDrawerMeta, openWorkerDrawer, closeWorkerDrawer, mountAppWorkerIfRegistered,",
+  "    tlFormatCompactDurMs, refreshAllForLang,",
   "    setWorkerEnv: ({ status, cwd, ended = false, machines = [{ id: '', name: 'hub', home: '/home/dev', local: true, online: true }], machine = '' }) => {",
   "      activeWorkerKey = 'wk-polish'; wdWorkerName = 'wk-polish'; wdPaneId = ended ? '' : 'w9:p1';",
   "      wdWasLive = !ended; wdComposerOpen = false;",
@@ -200,6 +204,13 @@ const expose = [
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__wdPolish, { syncWorkerComposerUI, wdCompactCwdLabel });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+ctx.__wdPolish.mountAppWorkerIfRegistered();
 const T = ctx.__wdPolish;
 const wd = getEl("#wd-thread");
 

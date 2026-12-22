@@ -1533,7 +1533,10 @@
       let parsed;
       try { parsed = JSON.parse(e.data); } catch { return; }
       lastQuotaEtag = sseDataTag(e.data);
-      try { window.__collieQuota?.onEvent?.(parsed); } catch {}
+      try {
+        if (typeof handleQuotaSSEEvent === "function") handleQuotaSSEEvent(parsed);
+        else window.__collieQuota?.onEvent?.(parsed);
+      } catch {}
     });
     ev.onopen = () => {
       if (liveEv !== ev) return;
@@ -1807,7 +1810,7 @@
     try {
       const n = new Notification("Collie", {
         body: collieNotifySummary(rawBody),
-        icon: "/icon.svg",
+        icon: COLLIE_ICON_SRC,
         tag: hit.meta.tag,
       });
       n.onclick = () => { try { focus(); } catch {} location.hash = "#/collie"; };
@@ -1822,7 +1825,7 @@
     try {
       const n = new Notification("Collie", {
         body: tx("notify.testBody", "浏览器通知工作正常，需要你拍板、确认或出错时会这样提醒你。"),
-        icon: "/icon.svg",
+        icon: COLLIE_ICON_SRC,
         tag: "collie-test",
       });
       n.onclick = () => { try { focus(); } catch {} location.hash = "#/collie"; };
@@ -1890,7 +1893,7 @@
       toast(msg, kind, toastOpts);
       if (browserNotify && pageInBackground() && canBrowserNotify()) {
         try {
-          const n = new Notification("Collie", { body: msg, icon: "/icon.svg", tag: browserNotify.tag || a.pane_id });
+          const n = new Notification("Collie", { body: msg, icon: COLLIE_ICON_SRC, tag: browserNotify.tag || a.pane_id });
           n.onclick = () => {
             try { focus(); } catch {}
             location.hash = (isCollieOwned(a) && a.name !== ROUTER)

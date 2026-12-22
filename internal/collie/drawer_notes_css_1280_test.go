@@ -26,11 +26,15 @@ const assert = require("assert/strict");
 const rootDir = process.argv[1];
 const htmlSrc = fs.readFileSync(path.join(rootDir, "web", "index.html"), "utf8");
 const bundleGo = fs.readFileSync(path.join(rootDir, "web", "bundle.go"), "utf8");
-const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppCSS(rootDir);
-const appSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
+const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const cssSrc = bundle.readWebAppCSS(rootDir);
+const appSrc = bundle.readWebAppJS(rootDir);
+const workerSrc = bundle.readWebAppWorkerJS(rootDir);
+const viewerSrc = bundle.readWebAppViewerJS(rootDir);
+const allAppSrc = bundle.readWebAllAppJS(rootDir);
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
-const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS(rootDir);
 
 // ─── 1. Static Manifest, Pure CSS & 1280px Breakpoint Parity Contracts ───
 assert.equal(fs.existsSync(path.join(rootDir, "web", "js", "16b-notebook-morph.js")), false, "16b-notebook-morph.js must be deleted");
@@ -69,7 +73,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
 }
 
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const dead of [
     "runNotebookMorph", "stopNotebookMorph",
   ]) {
@@ -300,6 +304,8 @@ function createEnv({ width, height, finePointer = true, reducedMotion = false })
       "  };\n})();\n",
   );
   vm.runInContext(patched, ctx, { filename: "web/app.js" });
+  vm.runInContext(workerSrc, ctx, { filename: "web/app-worker.js" });
+  vm.runInContext(viewerSrc, ctx, { filename: "web/app-viewer.js" });
 
   function advanceTimers(ms) {
     nowMs += ms;

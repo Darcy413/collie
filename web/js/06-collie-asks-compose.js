@@ -299,6 +299,9 @@
       if (pickOpen && $("#t-controls")?.contains(pickOpen)) closePick();
     } else if (changed) {
       _renderTargetSig = "";
+      if (on && typeof ensureQuotaLoaded === "function") {
+        ensureQuotaLoaded({ silent: true }).catch(() => {});
+      }
     }
     const bar = $("#t-bar");
     if (bar) bar.hidden = !on;

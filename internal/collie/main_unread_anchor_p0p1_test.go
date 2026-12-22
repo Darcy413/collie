@@ -468,6 +468,10 @@ function createHarness(label, appSrc) {
   assert.ok(idx > 0, label + ": expected IIFE closing");
   topicFixture.install(ctx);
   vm.runInContext(topicFixture.instrument(appSrc.slice(0, idx) + hook + appSrc.slice(idx)), ctx, { filename: label });
+  const isDemo = label.startsWith("docs/demo");
+  const wBundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+  vm.runInContext(isDemo ? fs.readFileSync(path.join(rootDir, "docs/demo/app-worker.js"), "utf8") : wBundle.readWebAppWorkerJS(rootDir), ctx, { filename: label + ":worker" });
+  vm.runInContext(isDemo ? fs.readFileSync(path.join(rootDir, "docs/demo/app-viewer.js"), "utf8") : wBundle.readWebAppViewerJS(rootDir), ctx, { filename: label + ":viewer" });
 
   const advanceTime = (ms) => {
     const target = nowMs + ms;

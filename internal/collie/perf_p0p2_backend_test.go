@@ -182,7 +182,7 @@ func TestP0aSuperWorkersCapAllParamAndPayloadReduction(t *testing.T) {
 		}
 		wantLabel := fmt.Sprintf("Ended Job %02d", i)
 		wantSess := fmt.Sprintf("sess-ended-%02d", i)
-		if ie.Label != wantLabel || !ie.Ended || ie.Status != "done" || ie.Session != wantSess || ie.SessionKey != workerSessionKey("", wantSess) {
+		if ie.Label != wantLabel || ie.Status != "done" || ie.Session != wantSess || ie.CreatedAt <= 0 || ie.EndedAt <= 0 {
 			t.Fatalf("unexpected EndedWorkerIndex entry for %s: %+v", name, ie)
 		}
 	}
@@ -232,7 +232,9 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const workerSrc = bundle.readWebAppWorkerJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 function makeClassList(el) {
@@ -335,9 +337,15 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__wd = { openWorkerDrawer, closeWorkerDrawer, isClippedWorkerSummary, setSup: (s) => { sup = normSup(s); }, setHist: (h) => { hist = h; }, setState: (s) => { state = s; } };\n})();"
+  "  globalThis.__wd = { openWorkerDrawer, closeWorkerDrawer, mountAppWorkerIfRegistered, setSup: (s) => { sup = normSup(s); }, setHist: (h) => { hist = h; }, setState: (s) => { state = s; } };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__wd, { isClippedWorkerSummary });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+ctx.__wd.mountAppWorkerIfRegistered();
 const W = ctx.__wd;
 
 const flushAsync = async () => {

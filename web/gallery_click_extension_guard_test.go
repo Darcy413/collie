@@ -90,9 +90,11 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = process.cwd();
-const { readWebAppJS } = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppViewerJS } = require(path.resolve(root, "scripts/web-bundle.cjs"));
 const webAppJS = readWebAppJS(root);
+const webViewerJS = readWebAppViewerJS(root);
 const demoAppJS = fs.readFileSync(path.resolve(root, "docs/demo/app.js"), "utf8");
+const demoViewerJS = fs.readFileSync(path.resolve(root, "docs/demo/app-viewer.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.resolve(root, "web/i18n.js"), "utf8");
 
 function attrToDatasetKey(name) {
@@ -106,7 +108,7 @@ function isCaptureOpt(opts) {
   return !!(opts && typeof opts === "object" && opts.capture);
 }
 
-function runSuite(label, appSrc) {
+function runSuite(label, appSrc, viewerSrc) {
   let bootFinished = false;
   const byId = new Map();
   const docCap = new Map();
@@ -553,14 +555,20 @@ function runSuite(label, appSrc) {
   const marker = "  boot();\n})();";
   assert.ok(appSrc.includes(marker), label + ": expected boot() marker");
   let openCalls = 0;
-  const instrumented = appSrc
+  const instrumented = appSrc.replace(
+    marker,
+    "  globalThis.__T = { renderEntryArtifacts, thumbBtn, md, degradeFileGalleryTile, closeLightbox, thumbs, mountAppViewerIfRegistered };\n})();"
+  );
+  const instrumentedViewer = viewerSrc
     .replace("function openLightbox(items, index = 0) {", "function openLightbox(items, index = 0) { globalThis.__onOpenLightbox();")
     .replace(
-      marker,
-      "  globalThis.__T = { renderEntryArtifacts, thumbBtn, md, degradeFileGalleryTile, closeLightbox, thumbs, getLb: () => ({ open: lightbox.open, idx: lbIdx, count: lbItems.length, items: lbItems.map((x) => ({ path: x.path || '', url: x.url || '', alt: x.alt || '' })) }) };\n})();"
+      "  return __viewerExport;\n};",
+      "  globalThis.__T.getLb = () => ({ open: lightbox.open, idx: lbIdx, count: lbItems.length, items: lbItems.map((x) => ({ path: x.path || '', url: x.url || '', alt: x.alt || '' })) });\n  return __viewerExport;\n};"
     );
   ctx.__onOpenLightbox = () => { openCalls++; };
   vm.runInNewContext(instrumented, ctx, { filename: label });
+  vm.runInNewContext(instrumentedViewer, ctx, { filename: label + ":viewer" });
+  ctx.__T.mountAppViewerIfRegistered();
   bootFinished = true;
   const T = ctx.__T;
 
@@ -719,8 +727,8 @@ function runSuite(label, appSrc) {
   fallbackChip.removeEventListener("click", cancelChip);
 }
 
-runSuite("web/app.js", webAppJS);
-runSuite("docs/demo/app.js", demoAppJS);
+runSuite("web/app.js", webAppJS, webViewerJS);
+runSuite("docs/demo/app.js", demoAppJS, demoViewerJS);
 `
 
 	if out, err := runNodeScript(t, root, script); err != nil {

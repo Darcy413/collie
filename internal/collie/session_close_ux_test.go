@@ -31,8 +31,16 @@ func TestSessionCloseAndIdleHerdContract(t *testing.T) {
 	demoCssSrc := readRepo(filepath.Join("docs", "demo", "app.css"))
 	i18nSrc := readRepo(filepath.Join("web", "i18n.js"))
 	demoI18nSrc := readRepo(filepath.Join("docs", "demo", "i18n.js"))
-	appSrc := readRepo(filepath.Join("web", "app.js"))
-	demoAppSrc := readRepo(filepath.Join("docs", "demo", "app.js"))
+	appSrcBytes, err := readWebAllAppJS(filepath.Join(root, "web"))
+	if err != nil {
+		t.Fatalf("read web all app.js: %v", err)
+	}
+	demoAppSrcBytes, err := readWebAllAppJS(filepath.Join(root, "docs", "demo"))
+	if err != nil {
+		t.Fatalf("read docs/demo all app.js: %v", err)
+	}
+	appSrc := string(appSrcBytes)
+	demoAppSrc := string(demoAppSrcBytes)
 
 	if i18nSrc != demoI18nSrc {
 		t.Errorf("docs/demo/i18n.js drifted from web/i18n.js (run sh scripts/demo.sh)")
@@ -107,7 +115,10 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const workerSrc = bundle.readWebAppWorkerJS();
+const viewerSrc = bundle.readWebAppViewerJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "app.js keeps boot marker");
@@ -288,6 +299,8 @@ ctx.globalThis = ctx;
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const expose = "  globalThis.__T = { setLocalState, getLocalState: () => localState, getState: () => state, setSup: (s) => { sup = normSup(s); }, getSup: () => sup, setView: (v, cur) => { view = v; if (cur !== undefined) current = cur; }, getView: () => view, getCurrent: () => current, getActiveWorkerKey: () => activeWorkerKey, route, renderSide, herdStateOf, openWorkerDrawer, closeWorkerDrawer, closeLiveSession };\n})();";
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__T;
 
 function rowOf(html, id) {

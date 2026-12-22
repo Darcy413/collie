@@ -15,10 +15,14 @@ const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static CSS / i18n / Demo Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -45,7 +49,7 @@ for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI
   assert.ok(src.includes('"worker.startupAlertAuth": "检测到登录或鉴权提示，请打开实时终端完成登录"'), name + " must include actionable ZH worker.startupAlertAuth");
   assert.ok(src.includes('"worker.startupAlertError": "检测到启动报错，请打开实时终端查看详情"'), name + " must include actionable ZH worker.startupAlertError");
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("renderStartupPlaceholder"), name + " must define renderStartupPlaceholder");
   assert.ok(!src.includes("wd-startup-term"), name + " must never render .wd-startup-term raw terminal cards");
   assert.ok(!src.includes('wdThreadEl.innerHTML = \x60<div class="fallback-note">'), name + " must not inject raw termcard fallback into #wd-thread");
@@ -242,9 +246,16 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, openWorkerDrawer, closeWorkerDrawer, syncWorkerDrawerMeta, renderHead, curWdMode, curMode, isWdShell, isShell, openChat, closeStream, drawThread, drawFallback, drawWdLive, resolveWorkerContext, prefs, store, syncDevModeUI, STARTUP_FALLBACK_MS };\n})();",
+  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, openWorkerDrawer, closeWorkerDrawer, syncWorkerDrawerMeta, renderHead, curWdMode, curMode, isWdShell, isShell, openChat, closeStream, drawThread, drawFallback, mountAppWorkerIfRegistered, resolveWorkerContext, prefs, store, syncDevModeUI, STARTUP_FALLBACK_MS };\n})();",
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  _workerSrc.replace("  return __workerExport;\n};", "  Object.assign(globalThis.__test, { drawWdLive });\n  return __workerExport;\n};"),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
+ctx.__test.mountAppWorkerIfRegistered();
 const T = ctx.__test;
 
 function advanceTimers(ms) {

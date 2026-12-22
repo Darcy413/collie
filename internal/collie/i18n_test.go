@@ -58,9 +58,9 @@ const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 // ─── 1. Pre-paint anti-flicker & script order contracts ───
 assert.ok(htmlSrc.includes('localStorage.getItem("collie.lang")'), "web/index.html <head> must initialize language before first paint");
 assert.ok(htmlSrc.indexOf('<script src="/i18n.js"></script>') > 0 &&
-  htmlSrc.indexOf('<script src="/i18n.js"></script>') < htmlSrc.indexOf('<script src="/quota.js"></script>') &&
-  htmlSrc.indexOf('<script src="/quota.js"></script>') < htmlSrc.indexOf('<script src="/app.js"></script>'),
-  "web/index.html must load i18n.js before quota.js and app.js");
+  htmlSrc.indexOf('<script src="/i18n.js"></script>') < htmlSrc.indexOf('<script src="/app.js"></script>') &&
+  !htmlSrc.includes('<script src="/quota.js"></script>'),
+  "web/index.html must load i18n.js before app.js and lazy-load quota.js on demand");
 assert.ok(demoHtmlSrc.includes('<script src="i18n.js"></script>') &&
   demoHtmlSrc.indexOf('<script src="i18n.js"></script>') < demoHtmlSrc.indexOf('<script src="demo.js"></script>'),
   "docs/demo/index.html must load i18n.js before demo.js and app.js");

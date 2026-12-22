@@ -47,15 +47,15 @@ func TestAssistantIdentityFrontendContract(t *testing.T) {
 	peerAPI := read("internal/collie/peer_api.go")
 	identityGo := read("internal/collie/identity.go")
 
-	// 1) Default mark contract. The exact legacy literal must survive in the
-	//    embedded source (msg_group_sep_ui_test pins the raw literal too);
-	//    the Pages build rewrites the absolute /icon.svg to a relative path
-	//    so the default mark resolves under /collie/demo/.
-	if want := `const COLLIE_DEFAULT_ICON_HTML = '<img src="/icon.svg" alt="">';`; !strings.Contains(app, want) {
-		t.Fatalf("web/app.js must keep the default border-collie literal %q", want)
+	// 1) Default mark contract. Both hub and demo derive COLLIE_ICON_SRC from the
+	//    document's versioned <link rel="icon"> (falling back to /icon.svg or
+	//    relative icon.svg under /collie/demo/) so cold boot never double-fetches
+	//    an unversioned /icon.svg.
+	if want := "const COLLIE_ICON_SRC = versionedIconSrc();\n  const COLLIE_DEFAULT_ICON_HTML = `<img src=\"${esc(COLLIE_ICON_SRC)}\" alt=\"\">`;"; !strings.Contains(app, want) {
+		t.Fatalf("web/app.js must derive COLLIE_DEFAULT_ICON_HTML from versioned COLLIE_ICON_SRC")
 	}
-	if want := `const COLLIE_DEFAULT_ICON_HTML = '<img src="icon.svg" alt="">';`; !strings.Contains(demoApp, want) {
-		t.Fatalf("docs/demo/app.js must rewrite the default icon to relative %q", want)
+	if !strings.Contains(demoApp, "const COLLIE_ICON_SRC = versionedIconSrc();") {
+		t.Fatalf("docs/demo/app.js must stay synced with versioned COLLIE_ICON_SRC")
 	}
 	if !strings.Contains(read("scripts/demo.sh"), `s#"/icon.svg"#"icon.svg"#g`) {
 		t.Fatal("scripts/demo.sh must rewrite quoted \"/icon.svg\" strings for the Pages subpath")
@@ -348,7 +348,7 @@ function extractRange(src, startMarker, endMarker) {
 
 const identityCore = extractRange(
   appSrc,
-  "const COLLIE_DEFAULT_ICON_HTML =",
+  "const COLLIE_ICON_SRC =",
   "async function processAvatarFile("
 );
 const identityChrome = extractRange(
@@ -361,6 +361,7 @@ let postRes = { name: "Collie", assistant_name: "", assistant_avatar: "", defaul
 const appCtx = {
   window: win,
   document: doc,
+  versionedIconSrc: () => "/icon.svg",
   $: (sel) => bySelector[sel] || null,
   esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c])),
   tx: (k, zh, vars) => I.t(k, vars, zh),

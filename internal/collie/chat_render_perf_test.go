@@ -269,8 +269,10 @@ const root = process.argv[1];
 const htmlSrc = fs.readFileSync(path.join(root, "web/index.html"), "utf8");
 const demoHtmlSrc = fs.readFileSync(path.join(root, "docs/demo/index.html"), "utf8");
 const demoAppSrc = fs.readFileSync(path.join(root, "docs/demo/app.js"), "utf8");
-const cssSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const cssSrc = bundle.readWebAppCSS(root);
+const appSrc = bundle.readWebAppJS(root);
+const viewerSrc = bundle.readWebAppViewerJS(root);
 const katexLib = require(path.join(root, "web/vendor/katex/katex.min.js"));
 
 // ─── 1. Static HTML / CSS / Demo contracts ───
@@ -437,11 +439,17 @@ function createHarness({ withKatex = false, mobile = false } = {}) {
     "    ensureXterm, ensureKaTeX, hydratePendingMath,",
     "    thumbs, evictThumbsLRU, observeThumbs, observeThumbImg,",
     "    richUiState, setRichUiState, getRichBlockKey, setCodeBlockExpanded,",
-    "    extractCodeBlockText, collectGallery,",
+    "    extractCodeBlockText, mountAppViewerIfRegistered,",
     "  };",
     "})();",
   ].join("\n");
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    viewerSrc.replace("  return __viewerExport;\n};", "  Object.assign(globalThis.__test, { collectGallery });\n  return __viewerExport;\n};"),
+    ctx,
+    { filename: "web/app-viewer.js" }
+  );
+  ctx.__test.mountAppViewerIfRegistered();
   return { T: ctx.__test, ctx, headAdded, ioInstances, moInstances, revokedUrls, makeEl };
 }
 

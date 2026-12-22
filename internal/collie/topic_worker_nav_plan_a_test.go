@@ -97,8 +97,12 @@ const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 const bundle = require("./scripts/web-bundle.cjs");
 const webAppSrc = bundle.readWebAppJS();
 const webThreadSrc = bundle.readWebAppThreadJS();
+const webWorkerSrc = bundle.readWebAppWorkerJS();
+const webViewerSrc = bundle.readWebAppViewerJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const demoThreadSrc = fs.readFileSync("docs/demo/app-thread.js", "utf8");
+const demoWorkerSrc = fs.readFileSync("docs/demo/app-worker.js", "utf8");
+const demoViewerSrc = fs.readFileSync("docs/demo/app-viewer.js", "utf8");
 const webCssSrc = bundle.readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
@@ -548,10 +552,8 @@ function createHarness(bundleName, src) {
     + " syncNotebookVisibility, switchNotebookTab,"
     + " openThreadDrawer, closeThreadDrawer,"
     + " openWorkerDrawer, closeWorkerDrawer, syncWorkerDrawerMeta,"
-    + " showFilePane, closeFilePane,"
-    + " isWdTopicMenuOpen, isWdMoreOpen, closeWdTopicMenu, closeWdMoreMenu,"
-    + " setWdTodos: (items) => { wdTodosState = { items }; setWdTodoOpen(true); },"
-    + " openWdComposer: () => { wdComposerOpen = true; syncWorkerComposerUI(); wdInputEl.value = ''; wdInputEl.focus(); },"
+    + " showFilePane, closeFilePane, mountAppWorkerIfRegistered, mountAppViewerIfRegistered,"
+    + " closeWdTopicMenu, closeWdMoreMenu,"
     + " pushFileNav: (p) => { fileNavStack.push({ path: p, reqPath: p, name: p.split('/').pop(), scrollTop: 30, scrollLeft: 0 }); pushDrawerHistoryDepth(totalDrawerReturnDepth()); syncDrawerBackButtons(); },"
     + " getNotesOpen: () => notesOpen,"
     + " getActiveThreadRoot: () => activeThreadRoot,"
@@ -563,6 +565,18 @@ function createHarness(bundleName, src) {
   topicFixture.install(ctx);
   vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: bundleName });
   vm.runInNewContext(bundleName.startsWith("docs/demo") ? demoThreadSrc : webThreadSrc, ctx, { filename: bundleName + ":thread" });
+  const wSrc = bundleName.startsWith("docs/demo") ? demoWorkerSrc : webWorkerSrc;
+  vm.runInNewContext(
+    wSrc.replace(
+      "  return __workerExport;\n};",
+      "  Object.assign(globalThis.__test, { isWdTopicMenuOpen, isWdMoreOpen, setWdTodos: (items) => { wdTodosState = { items }; setWdTodoOpen(true); }, openWdComposer: () => { __S.wdComposerOpen = true; syncWorkerComposerUI(); wdInputEl.value = ''; wdInputEl.focus(); } });\n  return __workerExport;\n};"
+    ),
+    ctx,
+    { filename: bundleName + ":worker" }
+  );
+  vm.runInNewContext(bundleName.startsWith("docs/demo") ? demoViewerSrc : webViewerSrc, ctx, { filename: bundleName + ":viewer" });
+  ctx.__test.mountAppWorkerIfRegistered();
+  ctx.__test.mountAppViewerIfRegistered();
   return {
     ctx, T: ctx.__test, I: ctx.CollieI18n, getEl, doc, wdHead, fvClose,
     getFocused: () => focusedEl,

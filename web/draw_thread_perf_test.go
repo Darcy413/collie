@@ -11,8 +11,12 @@ func TestDrawThreadIncrementalSkipAndOpenChatRAFCoalescing(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	workerJSPath := filepath.Join(tmpDir, "app-worker.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(workerJSPath, AppWorkerJS(), 0o600); err != nil {
+		t.Fatalf("write app-worker.js: %v", err)
 	}
 
 	script := `
@@ -22,6 +26,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const workerSrc = fs.readFileSync(process.argv[2], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 
 function createHarness() {
@@ -456,10 +461,13 @@ function createHarness() {
     "    setState: (s) => { state = { ok: true, machines: [], agents: [], shells: [], ...s }; },",
     "    setSup: (s) => { sup = { router: { alive: true, status: 'idle' }, entries: [], workers: [], ...s }; },",
     "    setActiveWorker: (k, paneId = '') => { activeWorkerKey = k; wdPaneId = paneId; },",
+    "    mountAppWorkerIfRegistered,",
     "  };",
     "})();",
   ].join("\n");
   vm.runInNewContext(instrumentedSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(workerSrc, ctx, { filename: "web/app-worker.js" });
+  ctx.__perf.mountAppWorkerIfRegistered();
 
   const flushMicrotasks = () => { while (microtasks.length) microtasks.shift()(); };
   const flushRAF = (n = 1) => {
@@ -884,7 +892,7 @@ function createHarness() {
 console.log("ALL_DRAW_THREAD_PERF_AND_RAF_TESTS_OK");
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, workerJSPath)
 	if err != nil {
 		t.Fatalf("drawThread perf & openChat rAF regression test failed: %v\n%s", err, string(out))
 	}

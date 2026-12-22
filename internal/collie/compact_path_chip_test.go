@@ -17,9 +17,11 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = process.argv[1];
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
-const cssSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
-const demoAppSrc = fs.readFileSync(path.join(root, "docs/demo/app.js"), "utf8");
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(root);
+const viewerSrc = bundle.readWebAppViewerJS(root);
+const cssSrc = bundle.readWebAppCSS(root);
+const demoAppSrc = bundle.readDemoAllAppJS(root);
 const demoCssSrc = fs.readFileSync(path.join(root, "docs/demo/app.css"), "utf8");
 
 // ─── 1. CSS Single-Line Compact Path Chip Contracts + Demo Sync ───
@@ -150,6 +152,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__cpc = { mdRender, parseUserParts, userText, compactFilePathParts, openFile };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__cpc;
 const bt = "\x60";
 const bt3 = bt.repeat(3);

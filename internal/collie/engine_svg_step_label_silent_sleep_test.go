@@ -90,12 +90,12 @@ assert.ok(ddStart > 0 && ddEnd > ddStart, "chpEngineDropdownHtml slice found");
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const env = vm.runInNewContext(
-  "(function(esc){\n" +
+  "(function(esc, COLLIE_ICON_SRC){\n" +
     appSrc.slice(glyphStart, glyphEnd) + "\n" +
     appSrc.slice(ddStart, ddEnd) + "\n" +
     "return { GLYPHS, KIND_GLYPH_ALIAS, engineGlyph, pluginById, chpEngineDropdownHtml };\n" +
   "})"
-)(esc);
+)(esc, "/icon.svg");
 
 // Airy open-line filled brand glyphs (radial starburst / hollow interlocking knot)
 for (const k of ["claude", "codex"]) {

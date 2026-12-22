@@ -738,10 +738,14 @@ const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const _wb = require("./scripts/web-bundle.cjs");
+const appSrc = _wb.readWebAppJS();
+const _workerSrc = _wb.readWebAppWorkerJS();
+const _viewerSrc = _wb.readWebAppViewerJS();
+const _allAppSrc = _wb.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = _wb.readDemoAllAppJS();
 
 // ─── 1. Static CSS / JS / i18n / Demo Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -759,7 +763,7 @@ for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI
   assert.ok(src.includes('"worker.startupAlertPrompt":'), name + " must define worker.startupAlertPrompt");
   assert.ok(src.includes('"worker.startupAlertError":'), name + " must define worker.startupAlertError");
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", _allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("const STARTUP_FALLBACK_MS = 20000;"), name + " must use 20s startup fallback window");
   assert.ok(src.includes("function formatSidebarTodo("), name + " must define formatSidebarTodo");
   assert.ok(src.includes("function resolveStartupLogAlert("), name + " must define resolveStartupLogAlert");
@@ -947,6 +951,8 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, openWorkerDrawer, closeWorkerDrawer, curWdMode, curMode, openChat, resetChat, closeStream, drawThread, groupThreadMsgs, itemSpec, patchSidebarItemInPlace, formatSidebarTodo, resolveStartupLogAlert, isLiveActiveWorkingProgress, STARTUP_FALLBACK_MS, store, syncDevModeUI };\n})();",
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(_workerSrc, ctx, { filename: "web/app-worker.js" });
+vm.runInNewContext(_viewerSrc, ctx, { filename: "web/app-viewer.js" });
 const T = ctx.__test;
 
 function advanceTimers(ms) {

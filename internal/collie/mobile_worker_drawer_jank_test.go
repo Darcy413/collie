@@ -17,6 +17,7 @@ const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
 const threadSrc = bundle.readWebAppThreadJS();
+const workerSrc = bundle.readWebAppWorkerJS();
 const allAppSrc = bundle.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAllAppSrc = bundle.readDemoAllAppJS();
@@ -326,13 +327,10 @@ const expose = [
   // fetch-count windows below (the generic mock answers {} which would make
   // the aggregate payload invalid and schedule a failure re-render).
   "    quietOnboarding: () => { onb.loadState = \"fail\"; onb.fetchSeq += 1; },",
-  "    openWorkerDrawer, closeWorkerDrawer, drawWdLive, drawWdScreen, fitWdTerm, drawThread,",
-  "    prefetchWdHistory, prefetchWdFromTarget, isWdSheetPrepping,",
-  "    isWdSlidePending, isWdSheetAnimating, isAnyMobileSheetAnimating, scheduleLiveUpdates,",
+  "    openWorkerDrawer, closeWorkerDrawer, fitWdTerm, drawThread, mountAppWorkerIfRegistered,",
+  "    isAnyMobileSheetAnimating, scheduleLiveUpdates,",
   "    getDeferredSheetMask: () => deferredSheetMask,",
   "    getLiveUpdateMask: () => liveUpdateMask,",
-  "    getWdPendingScreen: () => wdPendingScreen,",
-  "    getWdPendingLive: () => wdPendingLive,",
   "    getWdTerm: () => wdTerm,",
   "    setWdMode: (m) => { wdMode = m; },",
   "    setDevMode: (on) => { store.set('devMode', !!on); },",
@@ -345,6 +343,15 @@ const expose = [
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
 vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
+vm.runInNewContext(
+  workerSrc.replace(
+    "  return __workerExport;\n};",
+    "  Object.assign(globalThis.__wdJankTest, { drawWdLive, drawWdScreen, prefetchWdHistory, prefetchWdFromTarget, isWdSheetPrepping, isWdSlidePending, isWdSheetAnimating, getWdPendingScreen: () => wdPendingScreen, getWdPendingLive: () => wdPendingLive });\n  return __workerExport;\n};"
+  ),
+  ctx,
+  { filename: "web/app-worker.js" }
+);
+ctx.__wdJankTest.mountAppWorkerIfRegistered();
 const T = ctx.__wdJankTest;
 
 T.setView("collie");

@@ -15,6 +15,12 @@ const APP_PANELS_JS_FOOTER = "  return __panelsExport;\n};\n";
 const APP_THREAD_JS_HEADER =
   "/* Collie — lazy reply-chain thread drawer. No build step, no framework. */\nwindow.__collieRegisterThread = function(__H) {\n  \"use strict\";\n";
 const APP_THREAD_JS_FOOTER = "  return __threadExport;\n};\n";
+const APP_WORKER_JS_HEADER =
+  "/* Collie — lazy worker live task drawer. No build step, no framework. */\nwindow.__collieRegisterWorker = function(__H) {\n  \"use strict\";\n";
+const APP_WORKER_JS_FOOTER = "  return __workerExport;\n};\n";
+const APP_VIEWER_JS_HEADER =
+  "/* Collie — lazy file viewer & image lightbox. No build step, no framework. */\nwindow.__collieRegisterViewer = function(__H) {\n  \"use strict\";\n";
+const APP_VIEWER_JS_FOOTER = "  return __viewerExport;\n};\n";
 
 function readBundleManifest(rootDir, varName) {
   const bundlePath = path.join(rootDir, "web", "bundle.go");
@@ -57,8 +63,32 @@ function readWebAppThreadJS(rootDir = ".") {
   return APP_THREAD_JS_HEADER + parts.join("") + APP_THREAD_JS_FOOTER;
 }
 
+function readWebAppWorkerJS(rootDir = ".") {
+  const parts = readBundleManifest(rootDir, "AppWorkerJSFiles").map((rel) =>
+    fs.readFileSync(path.join(rootDir, "web", rel), "utf8")
+  );
+  return APP_WORKER_JS_HEADER + parts.join("") + APP_WORKER_JS_FOOTER;
+}
+
+function readWebAppViewerJS(rootDir = ".") {
+  const parts = readBundleManifest(rootDir, "AppViewerJSFiles").map((rel) =>
+    fs.readFileSync(path.join(rootDir, "web", rel), "utf8")
+  );
+  return APP_VIEWER_JS_HEADER + parts.join("") + APP_VIEWER_JS_FOOTER;
+}
+
 function readWebAllAppJS(rootDir = ".") {
-  return readWebAppJS(rootDir) + "\n" + readWebAppPanelsJS(rootDir) + "\n" + readWebAppThreadJS(rootDir);
+  return (
+    readWebAppJS(rootDir) +
+    "\n" +
+    readWebAppPanelsJS(rootDir) +
+    "\n" +
+    readWebAppThreadJS(rootDir) +
+    "\n" +
+    readWebAppWorkerJS(rootDir) +
+    "\n" +
+    readWebAppViewerJS(rootDir)
+  );
 }
 
 function readDemoAllAppJS(rootDir = ".") {
@@ -67,7 +97,11 @@ function readDemoAllAppJS(rootDir = ".") {
     "\n" +
     fs.readFileSync(path.join(rootDir, "docs", "demo", "app-panels.js"), "utf8") +
     "\n" +
-    fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8")
+    fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(rootDir, "docs", "demo", "app-worker.js"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(rootDir, "docs", "demo", "app-viewer.js"), "utf8")
   );
 }
 
@@ -88,6 +122,12 @@ function readWebAsset(filePath) {
   if (norm === "web/app-thread.js" || norm.endsWith("/web/app-thread.js")) {
     return readWebAppThreadJS(path.resolve(path.dirname(filePath), ".."));
   }
+  if (norm === "web/app-worker.js" || norm.endsWith("/web/app-worker.js")) {
+    return readWebAppWorkerJS(path.resolve(path.dirname(filePath), ".."));
+  }
+  if (norm === "web/app-viewer.js" || norm.endsWith("/web/app-viewer.js")) {
+    return readWebAppViewerJS(path.resolve(path.dirname(filePath), ".."));
+  }
   if (norm === "web/app.css" || norm.endsWith("/web/app.css")) {
     return readWebAppCSS(path.resolve(path.dirname(filePath), ".."));
   }
@@ -101,10 +141,16 @@ module.exports = {
   APP_PANELS_JS_FOOTER,
   APP_THREAD_JS_HEADER,
   APP_THREAD_JS_FOOTER,
+  APP_WORKER_JS_HEADER,
+  APP_WORKER_JS_FOOTER,
+  APP_VIEWER_JS_HEADER,
+  APP_VIEWER_JS_FOOTER,
   readBundleManifest,
   readWebAppJS,
   readWebAppPanelsJS,
   readWebAppThreadJS,
+  readWebAppWorkerJS,
+  readWebAppViewerJS,
   readWebAllAppJS,
   readDemoAllAppJS,
   readWebAppCSS,

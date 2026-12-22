@@ -808,6 +808,7 @@ const assert = require("assert/strict");
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
 const appSrc = bundle.readWebAppJS(rootDir);
+const workerSrc = bundle.readWebAppWorkerJS(rootDir);
 const cssSrc = bundle.readWebAppCSS(rootDir);
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
@@ -927,8 +928,10 @@ const ctx = {
 ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
 
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-const probe = "\nwindow.__MR = { drawThread, groupThreadMsgs, renderTurnBlock, renderTurnTimelineSegment, classifyApiErrorMsg, isApiErrorAssistantMsg, renderApiErrorNoticeHtml, wdShortErrText, tlDoneCheckSvg, tlInterruptIconSvg, ensureTlState, patchCapsuleInPlace, patchTurnInPlace, mdCache, prewarmWdThreadMd };\n";
+const probe = "\nwindow.__MR = { drawThread, groupThreadMsgs, renderTurnBlock, renderTurnTimelineSegment, classifyApiErrorMsg, isApiErrorAssistantMsg, renderApiErrorNoticeHtml, tlDoneCheckSvg, tlInterruptIconSvg, ensureTlState, patchCapsuleInPlace, patchTurnInPlace, mdCache, mountAppWorkerIfRegistered };\n";
 vm.runInNewContext(appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n"), ctx, { filename: "web/app.js" });
+vm.runInNewContext(workerSrc.replace("  return __workerExport;\n};", "  Object.assign(window.__MR, { wdShortErrText, prewarmWdThreadMd });\n  return __workerExport;\n};"), ctx, { filename: "web/app-worker.js" });
+ctx.__MR.mountAppWorkerIfRegistered();
 const M = ctx.__MR;
 
 const errText = "API Error: Server error mid-response. The response above may be incomplete.";
