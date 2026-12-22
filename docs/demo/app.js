@@ -8247,11 +8247,8 @@
     const sideCollapsedHidden = box.id !== "rail-live"
       && !!$(".app")?.classList?.contains?.("side-collapsed")
       && !$(".app")?.classList?.contains?.("side-open");
-    const isBulkList = items.length > 250 || nodeMap.size > 250;
-    if (isBulkList && (!nodeMap.size || Math.abs(items.length - nodeMap.size) > 200)) {
-      box._keyedMap = null; box._html = fullHtml; box.innerHTML = fullHtml; return true;
-    }
-    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && !isBulkList && gmLive());
+    if (items.length > 250 || nodeMap.size > 250) { box._keyedMap = null; box._html = fullHtml; box.innerHTML = fullHtml; return true; }
+    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
@@ -35807,7 +35804,7 @@
       const busy = !!allWk.p;
       const loadAllSpec = (b) => {
         const h = `<li><button type="button" class="side-load-all-workers" data-act="load-all-workers"${b ? ' disabled aria-busy="true"' : ""}>${esc(tx(b ? "side.recentLoadingAll" : "side.recentLoadAllHistory", ""))}</button></li>`;
-        return { key: "__recent_load_all__", sig: h, html: h };
+        return { key: "__rc_all__", sig: h, html: h };
       };
       const pool = collectSearchableTasks(wtMap, entries);
       const matches = scoreAndFilterTasks(pool, activeRecentQuery, { recentOnly: true });
@@ -66008,7 +66005,7 @@
       const link = existing || document.createElement("link");
       if (!existing) { link.rel = "stylesheet"; link.href = url; if (link.dataset) link.dataset.quotaCss = "1"; }
       link.addEventListener("load", () => { if (link.dataset) link.dataset.loaded = "1"; resolve(); }, { once: true });
-      link.addEventListener("error", () => { try { link.remove?.(); } catch {} reject(new Error("quota.css failed")); }, { once: true });
+      link.addEventListener("error", () => { try { link.remove?.(); } catch {} reject(0); }, { once: true });
       if (!existing) {
         const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
         if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
@@ -66022,7 +66019,7 @@
     const sp = new Promise((resolve, reject) => {
       const s = document.createElement("script");
       s.src = url; s.async = true;
-      const fail = () => { try { s.remove?.(); } catch {} reject(new Error("quota.js failed")); };
+      const fail = () => { try { s.remove?.(); } catch {} reject(0); };
       s.addEventListener("load", () => (window.__collieQuota?.open ? resolve(window.__collieQuota) : fail()), { once: true });
       s.addEventListener("error", fail, { once: true });
       (document.head || document.body || document.documentElement).appendChild(s);
@@ -66035,7 +66032,7 @@
     const p = Promise.all([loadQuotaStyle(versionedLazyAssetUrl("quota.css", "css")), loadQuotaScript(versionedLazyAssetUrl("quota.js", "js"))])
       .then(([, apiObj]) => {
         const q = apiObj || window.__collieQuota;
-        if (!q?.open || !isQuotaStyleReady()) throw new Error("quota unavailable");
+        if (!q?.open || !isQuotaStyleReady()) throw 0;
         if (!quotaInited) initQuotaIfLoaded();
         return q;
       }).finally(() => { if (quotaLoadPromise === p) quotaLoadPromise = null; });

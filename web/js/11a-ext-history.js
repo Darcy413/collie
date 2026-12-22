@@ -1171,7 +1171,7 @@
       const busy = !!allWk.p;
       const loadAllSpec = (b) => {
         const h = `<li><button type="button" class="side-load-all-workers" data-act="load-all-workers"${b ? ' disabled aria-busy="true"' : ""}>${esc(tx(b ? "side.recentLoadingAll" : "side.recentLoadAllHistory", ""))}</button></li>`;
-        return { key: "__recent_load_all__", sig: h, html: h };
+        return { key: "__rc_all__", sig: h, html: h };
       };
       const pool = collectSearchableTasks(wtMap, entries);
       const matches = scoreAndFilterTasks(pool, activeRecentQuery, { recentOnly: true });

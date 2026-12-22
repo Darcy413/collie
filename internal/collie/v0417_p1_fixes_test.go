@@ -184,6 +184,27 @@ func TestV0417P1FrontendColdQuotaSidebarLoadAllAndP2QuoteSpacing(t *testing.T) {
 			t.Fatalf("%s missing frameless transparent hover rule for .side-load-all-workers", rel)
 		}
 	}
+	// Static CSS regression check: cold-boot & lazy quota rings must use border-area + closest-side mask fallback (2.1px thin stroke, never fat 4.7px farthest-corner donut)
+	for _, rel := range []string{"web/css/07-header-onboarding-sidebar.css", "web/quota.css", "docs/demo/app.css", "docs/demo/quota.css"} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		css := string(raw)
+		for _, want := range []string{
+			"background-clip: border-area",
+			"@supports not (background-clip: border-area)",
+			"closest-side",
+			"calc(100% - var(--thickness))",
+		} {
+			if !strings.Contains(css, want) {
+				t.Fatalf("%s missing thin quota ring rule %q", rel, want)
+			}
+		}
+		if strings.Contains(css, "radial-gradient(transparent calc(50%") || strings.Contains(css, "radial-gradient(\n      transparent calc(50%") {
+			t.Fatalf("%s must not use farthest-corner calc(50%% - ...) radial-gradient mask", rel)
+		}
+	}
 
 	script := `
 const fs = require("node:fs");

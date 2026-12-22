@@ -26117,7 +26117,7 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
   .side.is-plan-a a.foot-status { gap: 6px; }
   .side.is-plan-a .foot-status-lbl { font-size: 12px; }
   .side.is-plan-a .foot-dev-sep { margin: 0 2px; }
-  .sf-quota-btn .q-ring-box { width: 20px; height: 20px; }
+  .sf-quota-btn .q-ring-box { --ring-size: 20px; --ring-stroke: 2.2px; }
 }
 
 /* ── Custom assistant identity (#t17083) + Pals avatar sync (#t17085) ── */
@@ -26609,8 +26609,9 @@ img.av-bitmap { object-fit: cover; }
 .hsp-manage { color: var(--fg-2); }
 .hsp-manage-chev { color: var(--fg-3); font-size: 13px; line-height: 1; }
 
-.q-ring-box { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; flex: none; pointer-events: none; }
-.q-ring { appearance: none; -webkit-appearance: none; --fill: var(--fg-2); --track: var(--line-2); --m: radial-gradient(transparent calc(50% - 2.1px), #000 calc(50% - 1.6px)); display: block; width: 100%; height: 100%; border: 0; border-radius: 50%; background: conic-gradient(var(--fill) calc(var(--q-val) * 1%), var(--track) 0); -webkit-mask-image: var(--m); mask-image: var(--m); }
+.q-ring-box { position: relative; display: inline-grid; place-items: center; width: var(--ring-size, 18px); height: var(--ring-size, 18px); flex: none; pointer-events: none; }
+.q-ring { appearance: none; -webkit-appearance: none; --thickness: var(--ring-stroke, 2.1px); --fill: var(--fg-2); --track: var(--line-2); display: block; width: 100%; height: 100%; border-radius: 50%; background: conic-gradient(var(--fill) calc(var(--q-val) * 1%), var(--track) 0); background-clip: border-area; border: var(--thickness) solid transparent; background-origin: border-box; }
+@supports not (background-clip: border-area) { .q-ring { border: 0; --m: radial-gradient(closest-side, transparent calc(100% - var(--thickness)), #000 calc(100% - var(--thickness) + 0.5px)); -webkit-mask-image: var(--m); mask-image: var(--m); } }
 .q-ring::-webkit-progress-bar { display: none; }
 .q-ring::-webkit-progress-value { display: none; }
 .q-ring::-moz-progress-bar { display: none; }

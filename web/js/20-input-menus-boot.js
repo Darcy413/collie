@@ -4057,7 +4057,7 @@
       const link = existing || document.createElement("link");
       if (!existing) { link.rel = "stylesheet"; link.href = url; if (link.dataset) link.dataset.quotaCss = "1"; }
       link.addEventListener("load", () => { if (link.dataset) link.dataset.loaded = "1"; resolve(); }, { once: true });
-      link.addEventListener("error", () => { try { link.remove?.(); } catch {} reject(new Error("quota.css failed")); }, { once: true });
+      link.addEventListener("error", () => { try { link.remove?.(); } catch {} reject(0); }, { once: true });
       if (!existing) {
         const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
         if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
@@ -4071,7 +4071,7 @@
     const sp = new Promise((resolve, reject) => {
       const s = document.createElement("script");
       s.src = url; s.async = true;
-      const fail = () => { try { s.remove?.(); } catch {} reject(new Error("quota.js failed")); };
+      const fail = () => { try { s.remove?.(); } catch {} reject(0); };
       s.addEventListener("load", () => (window.__collieQuota?.open ? resolve(window.__collieQuota) : fail()), { once: true });
       s.addEventListener("error", fail, { once: true });
       (document.head || document.body || document.documentElement).appendChild(s);
@@ -4084,7 +4084,7 @@
     const p = Promise.all([loadQuotaStyle(versionedLazyAssetUrl("quota.css", "css")), loadQuotaScript(versionedLazyAssetUrl("quota.js", "js"))])
       .then(([, apiObj]) => {
         const q = apiObj || window.__collieQuota;
-        if (!q?.open || !isQuotaStyleReady()) throw new Error("quota unavailable");
+        if (!q?.open || !isQuotaStyleReady()) throw 0;
         if (!quotaInited) initQuotaIfLoaded();
         return q;
       }).finally(() => { if (quotaLoadPromise === p) quotaLoadPromise = null; });

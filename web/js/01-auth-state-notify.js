@@ -4425,11 +4425,8 @@
     const sideCollapsedHidden = box.id !== "rail-live"
       && !!$(".app")?.classList?.contains?.("side-collapsed")
       && !$(".app")?.classList?.contains?.("side-open");
-    const isBulkList = items.length > 250 || nodeMap.size > 250;
-    if (isBulkList && (!nodeMap.size || Math.abs(items.length - nodeMap.size) > 200)) {
-      box._keyedMap = null; box._html = fullHtml; box.innerHTML = fullHtml; return true;
-    }
-    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && !isBulkList && gmLive());
+    if (items.length > 250 || nodeMap.size > 250) { box._keyedMap = null; box._html = fullHtml; box.innerHTML = fullHtml; return true; }
+    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
