@@ -1695,7 +1695,9 @@
 
   const THREAD_DESKTOP_MIN = 1280;
   const DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";
-  const isDesktopThreadSideBySide = () => !!(activeThreadRoot && drawerShell().isDesktopViewport() && $("#app")?.classList?.contains("has-thread"));
+  function isDesktopThreadSideBySide() {
+    return !!(activeThreadRoot && drawerShell().isDesktopViewport() && $("#app")?.classList?.contains("has-thread"));
+  }
   function isDesktopMainFocused() {
     return isDesktopThreadSideBySide() && !!$("#v-collie")?.classList?.contains("is-main-focused");
   }

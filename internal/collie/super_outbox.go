@@ -1045,6 +1045,8 @@ var (
 	searchReplyItalicStarRe  = regexp.MustCompile(`(^|[\s(（\[【「『])\*([^\s*][^*]*?[^\s*]|[^\s*])\*($|[\s，。！？、：；.,!?)）\]】」』])`)
 	searchReplyStripMarks    = strings.NewReplacer("**", "", "__", "", "~~", "", "`", "")
 	searchWorkerChatterRe    = regexp.MustCompile(`\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$`)
+	searchWorkerReportRe     = regexp.MustCompile(`(?i)\s(?:回报[：:]|reported:)`)
+	searchInternalMaintRe    = regexp.MustCompile(`(?i)^(?:Collie\s+(?:睡一会儿|醒了|的上下文|换了一个新会话|卡住了\s+\d+\s+分钟|新模型配置已保存)|Hub\s+重启后已自动清理上次未完成的整理记忆工作区|Collie\s+(?:switched to a new session|is handing over|is dreaming|woke up|context))`)
 	searchUploadPathRe       = regexp.MustCompile(`(?i)(?:~/|[a-z]:\\|/)[^\s"'` + "`" + `<>\]\)]*?[\\/]\.collie[\\/](?:uploads|images)[\\/][^\s"'` + "`" + `<>\]\)]+`)
 	searchUploadHashPrefixRe = regexp.MustCompile(`^[0-9a-fA-F]{6}-(.+)$`)
 	searchImageTokenRe       = regexp.MustCompile(`(?i)\[image:([^\]]+)\]`)
@@ -1088,7 +1090,20 @@ func isHiddenMainEntry(e *Entry) bool {
 		return true
 	}
 	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
+		e.Tone == "info" && workerSleepChatterRe.MatchString(e.Text) {
+		return true
+	}
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
 		e.Tone == "error" && workerErrorChatterRe.MatchString(e.Text) {
+		return true
+	}
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
+		e.Tone != "spawn" && e.Tone != "error" && e.Tone != "blocked" &&
+		searchWorkerReportRe.MatchString(e.Text) {
+		return true
+	}
+	if e.Role == "event" && e.Tone == "info" && !isPeerEventRef(e.Ref) &&
+		searchInternalMaintRe.MatchString(e.Text) {
 		return true
 	}
 	return false

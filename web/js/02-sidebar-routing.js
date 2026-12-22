@@ -2012,7 +2012,7 @@
     ].join("|");
   }
 
-  let pendingJumpEntry = null;
+  let pendingJumpEntry = null, pendingJumpOpts = null;
 
   var _collieLayoutRAF = 0;
   var _collieLayoutPending = { topHeight: false, unreadAnchor: null, focusInput: false, notebookScrollEdge: false };
@@ -2171,8 +2171,10 @@
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || "", wantThread.focusId ? undefined : { defaultBottom: true });
       } else if (next === "collie" && pendingJumpEntry) {
         const wantEntry = pendingJumpEntry;
+        const wantOpts = pendingJumpOpts;
         pendingJumpEntry = null;
-        jumpToEntry(wantEntry);
+        pendingJumpOpts = null;
+        jumpToEntry(wantEntry, wantOpts || undefined);
       }
       resetWideKeyboardInsetsOnRoute();
       return;
@@ -2273,7 +2275,9 @@
       const wantThread = pendingOpenThread;
       pendingOpenThread = null;
       const wantEntry = pendingJumpEntry;
+      const wantEntryOpts = pendingJumpOpts;
       pendingJumpEntry = null;
+      pendingJumpOpts = null;
       const savedThread = !wantThread && !wantEntry && wasExistingIdx ? threadByIdx.get(navCur) : null;
       const superEl = $("#super-thread");
       const sc = superEl?.parentElement || null;
@@ -2337,9 +2341,9 @@
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || "", wantThread.focusId ? undefined : { defaultBottom: true });
       } else if (wantEntry) {
         if (typeof requestAnimationFrame === "function") {
-          ScrollController.scheduleFrame(() => jumpToEntry(wantEntry));
+          ScrollController.scheduleFrame(() => jumpToEntry(wantEntry, wantEntryOpts || undefined));
         } else {
-          jumpToEntry(wantEntry);
+          jumpToEntry(wantEntry, wantEntryOpts || undefined);
         }
       } else if (savedThread?.rootId) {
         openThreadDrawer(savedThread.rootId, "", savedThread.anchorId || savedThread.rootId, {

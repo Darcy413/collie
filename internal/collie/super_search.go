@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"log"
@@ -719,6 +720,54 @@ func (sp *Super) searchLoadEntry(id string, mem map[string]*Entry) *Entry {
 	return loadEntryByID(sp.readDB(), id)
 }
 
+// findVisibleReplyForHiddenEntry resolves a hidden main-chat event (such as a
+// raw worker report event) to the earliest visible reply quoting targetID.
+// Uses the entries_reply_target partial index on json_extract(data,'$.re.entry').
+func findVisibleReplyForHiddenEntry(db *sql.DB, thread, targetID string, mem map[string]*Entry) *Entry {
+	if targetID == "" {
+		return nil
+	}
+	targetN := idNum(targetID)
+	var bestCollie, bestOther *Entry
+	consider := func(c *Entry) {
+		if c == nil || c.ID == "" || c.ID == targetID || !entryInThread(c, thread) || isHiddenMainEntry(c) {
+			return
+		}
+		if c.Re == nil || c.Re.Entry != targetID {
+			return
+		}
+		cN := idNum(c.ID)
+		if c.Role == "collie" {
+			if bestCollie == nil || (targetN > 0 && idNum(bestCollie.ID) < targetN && cN >= targetN) || cN < idNum(bestCollie.ID) {
+				cp := *c
+				bestCollie = &cp
+			}
+		} else if bestOther == nil || cN < idNum(bestOther.ID) {
+			cp := *c
+			bestOther = &cp
+		}
+	}
+	for _, c := range mem {
+		consider(c)
+	}
+	if bestCollie != nil {
+		return bestCollie
+	}
+	if db != nil {
+		const q = `SELECT ` + entryHistoryCols + ` FROM entries ` +
+			`WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL ` +
+			`AND json_extract(data,'$.re.entry') != '' AND json_extract(data,'$.re.entry') = ? ` +
+			`ORDER BY n ASC`
+		_ = loadEntryRowsWithN(db, q, func(e *Entry) {
+			consider(e)
+		}, targetID)
+	}
+	if bestCollie != nil {
+		return bestCollie
+	}
+	return bestOther
+}
+
 // searchResolveTarget mirrors resolveSearchTarget but can walk parents that
 // only exist in SQLite (history trimmed from memory).
 func (sp *Super) searchResolveTarget(e *Entry, thread string, mem map[string]*Entry) (*Entry, bool) {
@@ -730,6 +779,12 @@ func (sp *Super) searchResolveTarget(e *Entry, thread string, mem map[string]*En
 	}
 	if !isHiddenMainEntry(e) {
 		return e, true
+	}
+	if e.Role == "event" {
+		if reply := findVisibleReplyForHiddenEntry(sp.readDB(), thread, e.ID, mem); reply != nil {
+			return reply, true
+		}
+		return nil, false
 	}
 	if e.Role != "user" || !e.InPlace || e.Re == nil || e.Re.Entry == "" {
 		return nil, false
@@ -890,8 +945,10 @@ func (sp *Super) hydrateEntrySearchHit(e *Entry, scope, thread string, terms [][
 		Thread:        e.Thread,
 		Score:         score,
 	}
-	if e.InPlace && target != nil && target.ID != e.ID {
-		hit.InPlace = true
+	if target != nil && target.ID != e.ID {
+		if e.InPlace {
+			hit.InPlace = true
+		}
 		hit.TargetID = target.ID
 	}
 	if routeJSON != "" && json.Valid([]byte(routeJSON)) {

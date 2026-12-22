@@ -394,6 +394,31 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		sp.flush() // what memory has but the DB not yet
 		rdb := sp.readDB()
 		es, hasOlder, hasNewer := entryHistoryWindow(rdb, mainThread, anchor, win)
+		resolvedID := ""
+		if len(es) > 0 {
+			var anchorEnt *Entry
+			for _, e := range es {
+				if e != nil && idNum(e.ID) == anchor {
+					anchorEnt = e
+					break
+				}
+			}
+			if anchorEnt != nil && anchorEnt.Role == "event" && isHiddenMainEntry(anchorEnt) {
+				hasVisibleInWin := false
+				for _, e := range es {
+					if e != nil && !isHiddenMainEntry(e) && e.Re != nil && e.Re.Entry == anchorEnt.ID {
+						hasVisibleInWin = true
+						break
+					}
+				}
+				if !hasVisibleInWin {
+					if reply := findVisibleReplyForHiddenEntry(rdb, mainThread, anchorEnt.ID, nil); reply != nil && idNum(reply.ID) > 0 {
+						resolvedID = reply.ID
+						es, hasOlder, hasNewer = entryHistoryWindow(rdb, mainThread, idNum(reply.ID), win)
+					}
+				}
+			}
+		}
 		if es == nil {
 			es = []*Entry{}
 		}
@@ -407,7 +432,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		if len(es) > 0 {
 			oldestID, newestID = es[0].ID, es[len(es)-1].ID
 		}
-		writeJSON(w, 200, map[string]any{
+		resp := map[string]any{
 			"entries":         es,
 			"inplace_entries": inPlace,
 			"more":            hasOlder,
@@ -415,7 +440,11 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 			"has_newer":       hasNewer,
 			"oldest_id":       oldestID,
 			"newest_id":       newestID,
-		})
+		}
+		if resolvedID != "" {
+			resp["resolved_id"] = resolvedID
+		}
+		writeJSON(w, 200, resp)
 		return
 	}
 	if q.Has("after") {

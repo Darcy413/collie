@@ -336,7 +336,7 @@ const i18nSrc = fs.readFileSync(path.join(root, "web", "i18n.js"), "utf8");
   assert.ok(!html.includes('class="report-fold"'), "Collie reply must NOT render noisy > 原汇报 report-fold");
   assert.ok(html.includes('data-id="e2"') && html.includes("鉴权问题已定位并修完"), "Collie reply e2 renders normally");
   assert.ok(!html.includes('data-id="e1"') && !html.includes('data-id="e3"'), "raw worker report events stay hidden from main chat by default");
-  assert.equal(T.resolveVisibleEntryId("e1"), "e1", "e1 resolves directly without report folding");
+  assert.equal(T.resolveVisibleEntryId("e1"), "e2", "hidden replied worker report e1 resolves to visible Collie reply e2");
   assert.equal(T.resolveVisibleEntryId("e3"), "e3", "e3 resolves directly");
 
   // 2b) Integrated A4 background notification check

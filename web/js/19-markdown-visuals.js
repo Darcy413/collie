@@ -399,7 +399,12 @@
       _citeKnownLen = entries.length;
       _citeKnownMap = m;
     }
-    return _citeKnownMap.get(eid) || null;
+    const hit = _citeKnownMap.get(eid) || null;
+    if (hit && typeof isHiddenSuperEntry === "function" && isHiddenSuperEntry(hit) && typeof resolveVisibleEntryId === "function") {
+      const visId = resolveVisibleEntryId(eid, entries);
+      if (visId && visId !== eid) return _citeKnownMap.get(visId) || hit;
+    }
+    return hit;
   }
   function isCiteTargetOpenPending(target, eid) {
     if (!target || target.role !== "collie" || !eid) return false;
@@ -422,7 +427,7 @@
   }
   function buildCitePillMeta(labelRaw, eid) {
     const target = findCiteTargetEntry(eid);
-    const isPending = isCiteTargetOpenPending(target, eid);
+    const isPending = isCiteTargetOpenPending(target, target?.id || eid);
     const when = target?.at ? sepTime(target.at) : "";
     const sum = target?.text ? citeEntrySummary(target.text) : "";
     const fallback = tx("collie.citeJumpFallback", "跳转到历史消息");

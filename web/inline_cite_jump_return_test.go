@@ -417,7 +417,9 @@ function createEnv(opts = {}) {
     "#router-queue", "#router-ctx", "#re-draft", "#crew", "#file-view",
     "#thread-drawer", "#td-title", "#td-meta", "#td-locate-root", "#td-input", "#td-send", "#td-workers",
     "#td-target", "#td-target-text", "#td-target-reset", "#td-close", "#td-scrim", "#td-handle", "#td-widen",
-    "#np-threads-cnt", "#collie-threads-list", "#pending-wrap", "#pending-bar", "#pending-list",
+    "#np-threads-cnt", "#collie-threads-list", "#pending-wrap", "#pending-bar", "#pending-list", "#toasts",
+    "#v-auto", "#v-devices", "#v-prefs", "#v-ext", "#detail", "#v-file",
+    "#super-search", "#super-search-input", "#super-search-panel", "#super-search-list",
   ]) {
     const e = getEl(s);
     if (!e.parentElement) body.appendChild(e);
@@ -534,6 +536,7 @@ function createEnv(opts = {}) {
   const marker = "  boot();\n})();";
   const expose = [
     "  globalThis.__T = {",
+    "    getView: () => view,",
     "    setView: (v) => { view = v; },",
     "    md: (s, o) => md(s, o),",
     "    parseUserParts: (s) => parseUserParts(s),",
@@ -541,6 +544,8 @@ function createEnv(opts = {}) {
     "    renderSuper: (o) => renderSuper(o),",
     "    updateSuperJump: (o) => updateSuperJump(o),",
     "    jumpToEntry: (id, o) => jumpToEntry(id, o),",
+    "    resolveVisibleEntryId: (id, list) => resolveVisibleEntryId(id, list),",
+    "    getActiveJump: () => activeJump ? { ...activeJump } : null,",
     "    getJumpReturnOrigin: () => jumpReturnOrigin ? { ...jumpReturnOrigin } : null,",
     "    setJumpReturnOrigin: (v) => { jumpReturnOrigin = v; },",
     "    setSkippedUnreadReturn: (v) => { skippedUnreadReturn = v; },",
@@ -549,6 +554,9 @@ function createEnv(opts = {}) {
     "    setPickedOpt: (id, text) => { pickedReplyOpts.set(id, { state: 'picked', text, at: new Date().toISOString(), sending: false }); },",
     "    clearPickedOpt: (id) => { pickedReplyOpts.delete(id); },",
     "    getAnchorWin: () => anchorWin ? { anchorId: anchorWin.anchorId, len: anchorWin.entries.length } : null,",
+    "    setActiveThreadRoot: (r) => { activeThreadRoot = r; if (r) document.getElementById('app').classList.add('has-thread'); else document.getElementById('app').classList.remove('has-thread'); },",
+    "    setPendingDelete: (ids) => { pendingChatDelete = ids ? { ids, idSet: new Set(ids) } : null; invalidateEntryCaches(); },",
+    "    setOpenWorkerHook: (fn) => { openWorkerDrawer = fn; },",
     "    setLang: (l) => { if (typeof setLang === 'function') setLang(l); else ls.set('collie.lang', JSON.stringify(l)); },",
     "  };",
     "})();",
@@ -602,7 +610,9 @@ function createEnv(opts = {}) {
   }
 
   return {
-    T: ctx.__T, scroller, superThread, superJump, superJumpBadge, apiCalls,
+    T: ctx.__T, ctx, getEl, scroller, superThread, superJump, superJumpBadge, apiCalls,
+    getToastTexts: () => getEl("#toasts").children.map((t) => t.textContent),
+    clearToasts: () => { getEl("#toasts").children = []; },
     flushRAF, flushMicrotasks, advance, clickOn, userScrollTo,
   };
 }
@@ -634,6 +644,24 @@ function createEnv(opts = {}) {
           { id: "e99", role: "collie", at: "2026-12-01T01:05:00.000Z", text: "远古历史结论" },
         ],
         has_older: false,
+        has_newer: true,
+      },
+      e84: {
+        entries: [
+          { id: "e83", role: "user", at: "2026-12-01T00:40:00.000Z", text: "核对新扫 94 项目录" },
+          { id: "e84", role: "event", tone: "done", ref: "wk-dedup", topic: "目录比对", at: "2026-12-01T00:45:00.000Z", text: "wk-dedup 回报：94 项唯一条目比对完毕，88 项已有覆盖，仅 6 项缺口" },
+          { id: "e86", role: "collie", topic: "目录比对", at: "2026-12-01T00:46:00.000Z", re: { entry: "e84", worker: "wk-dedup", who: "wk-dedup", text: "94 项唯一条目比对完毕" }, text: "目录比对结论：88/94 已有覆盖，仅 6 项缺口。" },
+        ],
+        has_older: true,
+        has_newer: true,
+      },
+      e50: {
+        entries: [
+          { id: "e189", role: "user", at: "2026-12-02T01:00:00.000Z", text: "跟进远距离结论" },
+          { id: "e190", role: "collie", at: "2026-12-02T01:01:00.000Z", re: { entry: "e50", worker: "wk-far", who: "wk-far", text: "跨窗口回报" }, text: "跨窗口汇总结论已落盘。" },
+        ],
+        resolved_id: "e190",
+        has_older: true,
         has_newer: true,
       },
     },
@@ -879,6 +907,119 @@ function createEnv(opts = {}) {
   await EEn.T.jumpToEntry("e1042", { recordReturn: "e1053" });
   EEn.flushRAF();
   assert.equal(EEn.superJumpBadge.textContent, "Back to previous spot", "EN jump-return capsule text localized");
+
+  // ─── 9. Hidden worker report anchor jump (in-history & in-tail), out-of-window resolved_id, cross-view/drawer, and missing-entry boundaries ───
+  E.clearToasts();
+  E.apiCalls.length = 0;
+  E.scroller.scrollTop = bottomTop;
+  // 9a) Far-history hidden worker report event (#e84 -> visible Collie reply #e86)
+  await E.T.jumpToEntry("e84", { recordReturn: "e1053" });
+  E.flushRAF();
+  assert.equal(E.apiCalls.filter((c) => c.url.includes("anchor=e84")).length, 1, "hidden history report e84 fetches anchor=e84 once");
+  assert.equal(E.getToastTexts().length, 0, "hidden history report e84 must NOT trigger msgTooOld toast");
+  const landed86 = E.superThread.querySelector('.msg[data-id="e86"]');
+  assert.equal(Boolean(landed86), true, "paired visible Collie reply e86 rendered in anchor window");
+  assert.equal(landed86.classList.contains("flash"), true, "jumpToEntry('e84') resolves and flashes visible Collie reply e86");
+  assert.equal(E.superJump.dataset.stage, "jump-return", "hidden report jump arms jump-return back to e1053");
+  // Return to live tail cleanly
+  E.clickOn(E.superJump);
+  await E.flushMicrotasks();
+  E.flushRAF();
+  assert.equal(E.T.getAnchorWin(), null, "returned from e86 anchorWin to live tail");
+
+  // 9b) Out-of-window backend resolved_id re-centering (#e50 -> resolved_id "e190")
+  E.apiCalls.length = 0;
+  await E.T.jumpToEntry("e50", { recordReturn: "e1053" });
+  E.flushRAF();
+  assert.equal(E.apiCalls.filter((c) => c.url.includes("anchor=e50")).length, 1, "out-of-window hidden report e50 issues 1 fetch");
+  assert.equal(E.getToastTexts().length, 0, "resolved_id e190 jump emits zero error toasts");
+  const landed190 = E.superThread.querySelector('.msg[data-id="e190"]');
+  assert.equal(Boolean(landed190) && landed190.classList.contains("flash"), true, "resolved_id re-center lands and flashes e190");
+  E.clickOn(E.superJump);
+  await E.flushMicrotasks();
+  E.advance(400);
+
+  // 9c) In-tail hidden worker report event (#e1039 -> pending card #e1044) + pill metadata + unreplied worker fallback
+  const entriesWithReports = [
+    { id: "e1039", role: "event", tone: "done", ref: "wk-flag", at: "2026-12-13T04:55:00.000Z", text: "wk-flag 回报：完成旧参数影响面扫描" },
+    ...entries.slice(0, 4),
+    { ...entries[4], re: { entry: "e1039", worker: "wk-flag", who: "wk-flag", text: "完成旧参数影响面扫描" } },
+    ...entries.slice(5),
+    { id: "e1054", role: "event", tone: "done", ref: "wk-solo", at: "2026-12-14T02:56:00.000Z", text: "wk-solo 回报：刚跑完尚未汇总" },
+    { id: "e1055", role: "collie", at: "2026-12-14T02:57:00.000Z", text: "汇总：请看 [旧参数扫描详报](#e1039)。" },
+  ];
+  E.T.applyLiveSuper({
+    router: { kind: "claude", status: "idle", alive: true },
+    entries: entriesWithReports,
+    earlier: true,
+    hasPending: true,
+    pending: [{ id: "e1044", kind: "opt", options: ["保留并打印弃用警告", "直接移除"], at: "2026-12-13T08:36:00.000Z" }],
+  }, { force: true });
+  E.T.renderSuper({ force: true });
+  E.flushRAF();
+  const pill1039 = E.superThread.querySelector('.msg[data-id="e1055"] a.cite-pill[data-goto="e1039"]');
+  assert.equal(Boolean(pill1039), true, "e1055 renders cite-pill to hidden report e1039");
+  assert.equal(Boolean(pill1039.querySelector(".cite-pending-dot")), true, "cite-pill to hidden report inherits pending dot from paired Collie card e1044");
+  E.apiCalls.length = 0;
+  E.clickOn(pill1039);
+  await E.flushMicrotasks();
+  E.flushRAF();
+  assert.equal(E.apiCalls.length, 0, "in-tail hidden report jump makes 0 network fetches");
+  assert.equal(E.getToastTexts().length, 0, "in-tail hidden report jump emits 0 error toasts");
+  assert.equal(E.superThread.querySelector('.msg[data-id="e1044"]').classList.contains("flash"), true, "in-tail hidden report e1039 jumps to and flashes e1044");
+
+  // Unreplied hidden worker report with no DOM row opens worker drawer instead of false-toasting
+  const openedWorkers = [];
+  E.T.setOpenWorkerHook((arg) => openedWorkers.push(arg));
+  await E.T.jumpToEntry("e1054");
+  assert.equal(openedWorkers.length, 1, "unreplied hidden worker report falls back to openWorkerDrawer");
+  assert.equal(openedWorkers[0]?.worker, "wk-solo", "openWorkerDrawer receives worker ref wk-solo");
+  assert.equal(E.getToastTexts().length, 0, "worker drawer fallback emits 0 error toasts");
+
+  // 9d) Cross-view (#/auto -> #/collie) and desktop side-by-side topic drawer focus
+  E.ctx.location.hash = "#/auto";
+  E.T.setView("auto");
+  await E.T.jumpToEntry("e1042", { recordReturn: "e1055" });
+  E.flushRAF();
+  await E.flushMicrotasks();
+  E.flushRAF();
+  assert.equal(E.T.getView(), "collie", "jumpToEntry from non-collie view switches back to collie view");
+  assert.equal(E.ctx.location.hash, "#/collie", "jumpToEntry updates location.hash to #/collie");
+  assert.equal(E.superThread.querySelector('.msg[data-id="e1042"]').classList.contains("flash"), true, "cross-view jumpToEntry flashes target e1042 after routing");
+
+  E.T.setActiveThreadRoot("e1042");
+  E.getEl("#thread-drawer").hidden = false;
+  E.getEl("#v-collie").classList.remove("is-main-focused");
+  await E.T.jumpToEntry("e1040");
+  E.flushRAF();
+  assert.equal(E.getEl("#v-collie").classList.contains("is-main-focused"), true, "jumping while desktop topic drawer is open focuses/un-dims #v-collie");
+  assert.equal(E.superThread.querySelector('.msg[data-id="e1040"]').classList.contains("flash"), true, "jumping while desktop topic drawer is open flashes target in main stream");
+  E.T.setActiveThreadRoot(null);
+  E.getEl("#thread-drawer").hidden = true;
+
+  // 9e) Truly missing or deleted #eID: bounded probes, zero hang, polite missing/deleted toast
+  E.clearToasts();
+  E.apiCalls.length = 0;
+  // Deleted inside already-loaded contiguous live tail (e1040..e1055) -> 0 network fetches
+  E.T.setPendingDelete(["e1050"]);
+  await E.T.jumpToEntry("e1050");
+  assert.equal(E.apiCalls.length, 0, "pending-deleted entry makes 0 network fetches");
+  assert.equal(E.T.getActiveJump(), null, "failed jump cleans up activeJump");
+  assert.equal(E.getToastTexts().some((t) => t.includes("找不到这条消息")), true, "deleted entry shows polite not-found toast");
+  E.T.setPendingDelete(null);
+
+  // Non-existent older entry (#e404 < e1040) -> at most 1 fetch, zero infinite loop
+  E.clearToasts();
+  E.apiCalls.length = 0;
+  await E.T.jumpToEntry("e404");
+  assert.equal(E.apiCalls.filter((c) => c.url.startsWith("/api/super/earlier")).length, 1, "missing older entry issues at most 1 anchor probe");
+  assert.equal(E.T.getActiveJump(), null, "missing older entry clears activeJump without hanging");
+  assert.equal(E.getToastTexts().some((t) => t.includes("找不到这条消息")), true, "missing older entry shows polite not-found toast");
+
+  // English missing entry toast
+  EEn.clearToasts();
+  await EEn.T.jumpToEntry("e404");
+  assert.equal(EEn.getToastTexts().some((t) => t.includes("couldn't be found or was deleted")), true, "EN missing entry toast localized");
 
   console.log("PASS: inline cite pill & single-slot jump-return contracts");
 })().catch((err) => {
