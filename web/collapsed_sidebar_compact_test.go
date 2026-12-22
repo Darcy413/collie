@@ -3,11 +3,12 @@ package web
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-func TestCollapsedSidebarCompactWorkersTrigger(t *testing.T) {
+func TestCollapsedSidebarMinimalAndTopbarTasksExpand(t *testing.T) {
 	t.Parallel()
 
 	rawHTML, err := rawFS.ReadFile("index.html")
@@ -16,18 +17,45 @@ func TestCollapsedSidebarCompactWorkersTrigger(t *testing.T) {
 	}
 	htmlStr := string(rawHTML)
 	for _, want := range []string{
-		`id="rail-live-sep"`,
-		`id="rail-live"`,
-		`class="sr-btn sr-workers-btn" id="rail-workers-btn"`,
-		`id="rail-workers-dot"`,
+		`<div class="sr-sep" id="rail-live-sep" aria-hidden="true" hidden></div>`,
+		`<div class="sr-agents" id="rail-live" hidden></div>`,
 		`id="live-list" tabindex="-1"`,
+		`class="chp-state-hit" id="collie-head-state-hit"`,
 	} {
 		if !strings.Contains(htmlStr, want) {
 			t.Fatalf("web/index.html missing %q", want)
 		}
 	}
-	if strings.Contains(htmlStr, `id="rail-live" role="list"`) {
-		t.Fatal("web/index.html #rail-live must not carry role=\"list\" now that it renders a single summary trigger")
+	for _, forbidden := range []string{
+		`id="rail-workers-btn"`,
+		`id="rail-workers-dot"`,
+		`sr-workers-btn`,
+	} {
+		if strings.Contains(htmlStr, forbidden) {
+			t.Fatalf("web/index.html must not contain removed rail worker button/dot %q", forbidden)
+		}
+	}
+
+	// Visual restraint redline: topbar tasks status hit target must remain pure frameless text (no border, background, or pill box).
+	cssStr := string(AppCSS())
+	if strings.Contains(cssStr, "sr-workers-btn") {
+		t.Fatal("AppCSS() must not contain removed .sr-workers-btn styling")
+	}
+	for _, reStr := range []string{
+		`\.chp-state-hit\s*\{([^}]*)\}`,
+		`\.chp-state-hit\.is-side-trig\s*\{([^}]*)\}`,
+		`\.chp-state-hit\.is-side-trig:hover\s*\{([^}]*)\}`,
+	} {
+		m := regexp.MustCompile(reStr).FindStringSubmatch(cssStr)
+		if len(m) < 2 {
+			t.Fatalf("AppCSS() missing rule matching %s", reStr)
+		}
+		body := m[1]
+		for _, bannedProp := range []string{"border", "background", "box-shadow", "padding"} {
+			if strings.Contains(body, bannedProp) {
+				t.Fatalf("visual restraint violation: %s must stay frameless without %q, got %q", reStr, bannedProp, body)
+			}
+		}
 	}
 
 	tmpDir := t.TempDir()
@@ -67,21 +95,27 @@ function makeEl(id, tagName = "DIV") {
     id, tagName, value: "", textContent: "", innerHTML: "",
     hidden: false, disabled: false, checked: false, open: true, inert: false,
     className: "", title: "",
-    style: { setProperty() {}, removeProperty() {}, transform: "", opacity: "" },
+    style: { setProperty() {}, removeProperty() {}, getPropertyValue() { return ""; }, transform: "", opacity: "" },
     dataset: {}, classList: makeClassList(), children: [],
     scrollTop: 0, scrollHeight: 400, clientHeight: 200, clientWidth: 300,
     offsetWidth: 300, offsetHeight: 40, offsetParent: {}, isConnected: true,
-    _qs: {}, _qsa: {},
+    _qs: {}, _qsa: {}, _popoverOpen: false,
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     removeEventListener(type, fn) { const l = listeners.get(type); if (!l) return; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); },
     dispatch(type, ev = {}) {
+      let immediateStopped = false;
       const e = {
-        type, target: el, currentTarget: el, defaultPrevented: false,
+        type, target: el, currentTarget: el, defaultPrevented: false, propagationStopped: false,
         preventDefault() { this.defaultPrevented = true; },
-        stopPropagation() {}, composedPath() { return [el]; },
+        stopPropagation() { this.propagationStopped = true; },
+        stopImmediatePropagation() { this.propagationStopped = true; immediateStopped = true; },
+        composedPath() { return [el]; },
         ...ev,
       };
-      for (const fn of (listeners.get(type) || []).slice()) fn(e);
+      for (const fn of (listeners.get(type) || []).slice()) {
+        fn(e);
+        if (immediateStopped) break;
+      }
       return e;
     },
     querySelector(sel) {
@@ -93,11 +127,13 @@ function makeEl(id, tagName = "DIV") {
     querySelectorAll(sel) { return el._qsa[sel] || []; },
     setAttribute(k, v) { attrs.set(k, String(v)); if (k === "title") el.title = String(v); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : ""; },
-    removeAttribute(k) { attrs.delete(k); },
+    removeAttribute(k) { attrs.delete(k); if (k === "title") el.title = ""; },
     hasAttribute(k) { return attrs.has(k); },
     closest() { return null; },
-    contains() { return false; },
+    contains(n) { return n === el; },
     append() {}, remove() {}, after() {}, click() {}, scrollIntoView() {},
+    showPopover() { el._popoverOpen = true; }, hidePopover() { el._popoverOpen = false; },
+    matches(sel) { return sel === ":popover-open" ? el._popoverOpen : false; },
     focus() { lastFocusedId = id; },
     getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 300, width: 300, height: 40 }; },
   };
@@ -117,13 +153,9 @@ function getEl(sel) {
 }
 
 const railLive = getEl("#rail-live");
-const railBtn = getEl("#rail-workers-btn");
-const railDot = getEl("#rail-workers-dot");
-railBtn.id = "rail-workers-btn";
-railDot.id = "rail-workers-dot";
-railDot.hidden = true;
-railLive.firstElementChild = railBtn;
-railLive.children = [railBtn];
+const railSep = getEl("#rail-live-sep");
+railLive.hidden = true;
+railSep.hidden = true;
 
 const doc = {
   documentElement: makeEl("html"),
@@ -152,7 +184,11 @@ const ctx = {
   },
   matchMedia(q) {
     return {
-      matches: q.includes("prefers-reduced-motion"),
+      get matches() {
+        return q.includes("prefers-reduced-motion")
+          || (q.includes("max-width: 760px") && ctx.innerWidth <= 760)
+          || (q.includes("max-width: 1000px") && ctx.innerWidth <= 1000);
+      },
       addEventListener() {}, addListener() {}, removeEventListener() {},
     };
   },
@@ -174,6 +210,7 @@ const ctx = {
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   Event, CustomEvent,
   HTMLDialogElement: { prototype: {} },
+  HTMLElement: { prototype: { popover: "", showPopover() {}, hidePopover() {} } },
   getComputedStyle() { return { getPropertyValue() { return ""; } }; },
   getSelection() { return { isCollapsed: true, toString() { return ""; } }; },
   fetch: async () => ({ ok: true, status: 200, headers: { get: () => "" }, json: async () => ({}) }),
@@ -203,11 +240,13 @@ const patchedSrc = appSrc.replace(
   [
     "  window.__T = {",
     "    setState(s) { state = s; },",
-    "    setSup(s) { sup = s; },",
+    "    setSup(s) { sup = normSup(s); },",
     "    setExt(e) { ext = e; },",
     "    setHist(h) { hist = h; },",
     "    renderSessions() { renderSessions(); },",
+    "    renderCollieHead() { renderCollieHead(); },",
     "    setSideCollapsed(v, opts) { setSideCollapsed(v, opts); },",
+    "    setVH() { setVH(); },",
     "  };",
     "})();",
   ].join("\n")
@@ -215,24 +254,27 @@ const patchedSrc = appSrc.replace(
 vm.runInNewContext(patchedSrc, ctx, { filename: "app.js" });
 const T = ctx.__T;
 const oneMachine = [{ id: "", name: "local", local: true, online: true }];
+const stateHit = getEl("#collie-head-state-hit");
+const headBtn = getEl("#collie-head-btn");
+const headHuman = getEl("#collie-head-human");
+const headDot = getEl("#collie-head-dot");
 
-// 1) All idle / empty: silent button with hidden dot (no badge, no dot)
+// 1) Collapsed + idle (0 tasks): #rail-live stays completely empty & hidden, topbar state is NOT a sidebar trigger
 T.setSideCollapsed(true, { immediate: true });
 T.setState({ ok: true, agents: [], shells: [], machines: oneMachine });
 T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: [] });
 T.setExt([]);
 T.setHist([]);
 T.renderSessions();
-assert.equal(railDot.hidden, true, "0 active workers: status dot stays hidden");
-assert.equal(railBtn.title, "工作中", "zh idle tooltip");
-assert.equal(railBtn.getAttribute("aria-expanded"), "false", "aria-expanded reflects collapsed sidebar");
+T.renderCollieHead();
+assert.equal(railLive.innerHTML, "", "0 workers: #rail-live stays empty");
+assert.equal(railLive.hidden, true, "0 workers: #rail-live stays hidden");
+assert.equal(railSep.hidden, true, "0 workers: #rail-live-sep stays hidden");
+assert.equal(stateHit.classList.contains("is-side-trig"), false, "idle online: topbar status is not clickable sidebar trigger");
+assert.equal(stateHit.hasAttribute("role"), false);
+assert.equal(stateHit.hasAttribute("aria-label"), false);
 
-ctx.CollieI18n.setLang("en");
-T.renderSessions();
-assert.equal(railBtn.title, "Workers", "en idle tooltip");
-assert.equal(railBtn.getAttribute("aria-label"), "Workers", "en idle aria-label");
-
-// 2) Multiple Chinese running workers: 1 compact summary button, zero single-char monogram items, clean count tooltip
+// 2) Multiple Chinese running workers while collapsed: #rail-live STILL empty & hidden (zero icons/dots), expanded #live-list intact, topbar • 4 个任务在跑 becomes frameless trigger
 const zhNames = ["只读巡检·模块A", "只读巡检·模块B", "一次验收·接口", "补齐样本"];
 const runningAgents = zhNames.map((lbl, i) => ({
   pane_id: "wk" + i + ":p1",
@@ -256,62 +298,104 @@ const runningWorkers = zhNames.map((lbl, i) => ({
 T.setState({ ok: true, agents: runningAgents, shells: [], machines: oneMachine });
 T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: runningWorkers });
 T.renderSessions();
+T.renderCollieHead();
 
-assert.equal(railLive.children.length, 1, "collapsed rail keeps exactly 1 consolidated button");
-assert.equal(railDot.hidden, false, "running workers show semantic status dot");
-assert.equal(railDot.className, "sr-dot working", "running workers use working dot");
-assert.equal(railBtn.title, "Workers · 4 running", "en running summary tooltip");
+assert.equal(railLive.innerHTML, "", "running workers: #rail-live remains completely empty (zero icon/dot redundancy)");
+assert.equal(railLive.hidden, true, "running workers: #rail-live remains hidden");
+assert.equal(railSep.hidden, true, "running workers: #rail-live-sep remains hidden");
 for (const lbl of zhNames) {
   assert.ok(getEl("#live-list").innerHTML.includes(lbl), "expanded #live-list still renders full worker row for " + lbl);
 }
+assert.equal(headHuman.textContent, "4 个任务在跑");
+assert.equal(stateHit.classList.contains("is-side-trig"), true, "collapsed + running tasks activates topbar status trigger");
+assert.equal(stateHit.getAttribute("role"), "button");
+assert.equal(stateHit.getAttribute("tabindex"), "0");
+assert.equal(stateHit.getAttribute("aria-controls"), "side-full");
+assert.equal(stateHit.getAttribute("aria-expanded"), "false");
+assert.equal(stateHit.title, "4 个任务在跑 · 点击展开侧栏");
+assert.equal(stateHit.getAttribute("aria-label"), "4 个任务在跑 · 点击展开侧栏");
 
+// English locale parity
+ctx.CollieI18n.setLang("en");
+T.renderCollieHead();
+assert.equal(headHuman.textContent, "4 tasks running");
+assert.equal(stateHit.title, "4 tasks running · Click to expand sidebar");
+assert.equal(stateHit.getAttribute("aria-label"), "4 tasks running · Click to expand sidebar");
 ctx.CollieI18n.setLang("zh");
-T.renderSessions();
-assert.equal(railBtn.title, "工作中 · 4 个在跑", "zh running summary tooltip");
+T.renderCollieHead();
 
-// 3) Blocked worker escalates dot to semantic blocked (amber) and appends blocked summary
-const withBlockedAgents = [
-  ...runningAgents,
-  { pane_id: "wkb:p1", name: "worker-b", label: "待确认项", kind: "claude", status: "blocked", is_agent: true, cwd: "/tmp/wb", created_at: new Date(1700000010000).toISOString() },
-];
-const withBlockedWorkers = [
-  ...runningWorkers,
-  { name: "worker-b", pane_id: "wkb:p1", kind: "claude", status: "blocked", ended: false, topic: "待确认项", created_at: new Date(1700000010000).toISOString() },
-];
-T.setState({ ok: true, agents: withBlockedAgents, shells: [], machines: oneMachine });
-T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: withBlockedWorkers });
-T.renderSessions();
-assert.equal(railDot.hidden, false);
-assert.equal(railDot.className, "sr-dot blocked", "blocked worker escalates dot to blocked");
-assert.equal(railBtn.title, "工作中 · 4 个在跑 · 1 等你", "zh running + blocked summary tooltip");
+// 3) Non-tasks status while collapsed (e.g. Collie thinking "在想…"): NOT a sidebar trigger, leaves #collie-head-btn popover intact
+T.setSup({ router: { status: "working", alive: true }, entries: [], workers: runningWorkers });
+T.renderCollieHead();
+assert.equal(headHuman.textContent, "在想…");
+assert.equal(stateHit.classList.contains("is-side-trig"), false, "thinking state must not hijack topbar click");
+assert.equal(stateHit.hasAttribute("role"), false);
+assert.equal(stateHit.title, "");
+const thinkClick = headBtn.dispatch("click", { target: headHuman, button: 0, detail: 1 });
+assert.equal(thinkClick.defaultPrevented, false, "clicking 在想… leaves #collie-head-btn native popover toggle intact");
 
-// 4) Clicking #rail-workers-btn expands sidebar, opens #live-group, scrolls .side-scroll to top, and focuses Worker list
+// Restore idle router with 4 running workers
+T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: runningWorkers });
+T.renderCollieHead();
+assert.equal(stateHit.classList.contains("is-side-trig"), true);
+
+// Clicking Collie title (.plan-title) on #collie-head-btn still opens model popover undisturbed
+const titleClick = headBtn.dispatch("click", { target: makeEl("plan-title", "SPAN"), button: 0, detail: 1 });
+assert.equal(titleClick.defaultPrevented, false, "clicking Collie title/model area still triggers #collie-head-pop normally");
+
+// 4) Clicking topbar • 4 个任务在跑 (dot or text) smoothly expands sidebar, opens #live-group, scrolls .side-scroll to top, focuses #live-list, and immediately clears trigger attrs
 getEl("#live-list")._qs["a.item, button"] = null;
 getEl("#live-group").open = false;
 getEl(".side-scroll").scrollTop = 180;
-railBtn.closest = (sel) => (sel.includes("#rail-workers-btn") ? railBtn : null);
 lastFocusedId = "";
-const clickEv = railLive.dispatch("click", { target: railBtn, button: 0, detail: 1 });
-assert.equal(clickEv.defaultPrevented, true);
-assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "clicking #rail-workers-btn expands collapsed sidebar");
-assert.equal(getEl("#live-group").open, true, "clicking #rail-workers-btn opens #live-group if closed");
-assert.equal(getEl(".side-scroll").scrollTop, 0, "clicking #rail-workers-btn scrolls .side-scroll to Worker list top");
+const expandClick = headBtn.dispatch("click", { target: headHuman, button: 0, detail: 1 });
+assert.equal(expandClick.defaultPrevented, true, "clicking • N 个任务在跑 while collapsed cancels #collie-head-pop toggle");
+assert.equal(headBtn.getAttribute("aria-expanded"), "false", "clicking • N 个任务在跑 must not open #collie-head-pop");
+assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "clicking • N 个任务在跑 expands collapsed sidebar");
+assert.equal(getEl("#live-group").open, true, "clicking • N 个任务在跑 opens #live-group if closed");
+assert.equal(getEl(".side-scroll").scrollTop, 0, "clicking • N 个任务在跑 scrolls .side-scroll to top");
 assert.equal(lastFocusedId, "#live-list", "pointer click focuses #live-list");
-assert.equal(railBtn.getAttribute("aria-expanded"), "true", "aria-expanded updates to true on expand");
+assert.equal(stateHit.classList.contains("is-side-trig"), false, "expanded sidebar immediately deactivates topbar status trigger");
+assert.equal(stateHit.hasAttribute("role"), false);
+assert.equal(stateHit.hasAttribute("tabindex"), false);
+assert.equal(stateHit.title, "");
 
-// Keyboard activation (detail === 0) focuses the first interactive item in #live-list
+// When already expanded, clicking • 4 个任务在跑 falls right back to #collie-head-btn popover without intercepting
+const expandedClick = headBtn.dispatch("click", { target: headDot, button: 0, detail: 1 });
+assert.equal(expandedClick.defaultPrevented, false, "when sidebar is already expanded, clicking status text leaves #collie-head-btn popover untouched");
+
+// 5) Keyboard activation (Enter & Space) on #collie-head-state-hit focuses first worker item in #live-list
 T.setSideCollapsed(true, { immediate: true });
+assert.equal(stateHit.classList.contains("is-side-trig"), true, "collapsing sidebar immediately re-enables topbar status trigger");
 const firstWorkerLink = makeEl("first-worker-link", "A");
 getEl("#live-list")._qs["a.item, button"] = firstWorkerLink;
 lastFocusedId = "";
-railLive.dispatch("click", { target: railBtn, button: 0, detail: 0 });
+const enterEv = stateHit.dispatch("keydown", { target: stateHit, key: "Enter" });
+assert.equal(enterEv.defaultPrevented, true);
 assert.equal(getEl("#app").classList.contains("side-collapsed"), false);
-assert.equal(lastFocusedId, "first-worker-link", "keyboard activation focuses first worker row");
+assert.equal(lastFocusedId, "first-worker-link", "keyboard Enter focuses first worker row");
 
-console.log("COLLAPSED_SIDEBAR_COMPACT_OK");
+T.setSideCollapsed(true, { immediate: true });
+lastFocusedId = "";
+const spaceDown = stateHit.dispatch("keydown", { target: stateHit, key: " " });
+assert.equal(spaceDown.defaultPrevented, true, "Space keydown prevents page scroll / parent button click");
+assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "Space waits for keyup like native button");
+const spaceUp = stateHit.dispatch("keyup", { target: stateHit, key: " " });
+assert.equal(spaceUp.defaultPrevented, true);
+assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "Space keyup expands sidebar");
+assert.equal(lastFocusedId, "first-worker-link", "keyboard Space focuses first worker row");
+
+// 6) Mobile phone viewport (<=760px) never intercepts #collie-head-btn
+ctx.innerWidth = 390;
+T.setVH();
+T.setSideCollapsed(true, { immediate: true, skipPersist: true });
+T.renderCollieHead();
+assert.equal(stateHit.classList.contains("is-side-trig"), false, "mobile <=760px never hijacks topbar status");
+
+console.log("COLLAPSED_SIDEBAR_MINIMAL_TOPBAR_OK");
 `
 	out, err := runNodeScript(t, "", script, appJSPath)
 	if err != nil {
-		t.Fatalf("collapsed sidebar compact test failed: %v\n%s", err, string(out))
+		t.Fatalf("collapsed sidebar minimal + topbar expand test failed: %v\n%s", err, string(out))
 	}
 }

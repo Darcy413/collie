@@ -3187,11 +3187,28 @@
       tb.setAttribute("aria-pressed", collapsed ? "true" : "false");
       tb.setAttribute("aria-expanded", collapsed ? "false" : "true");
     }
-    const rw = $("#rail-workers-btn");
-    if (rw) {
-      const exp = collapsed ? "false" : "true";
-      if (rw.getAttribute?.("aria-expanded") !== exp) rw.setAttribute?.("aria-expanded", exp);
+    if (typeof syncCollieHeadTasksTrigger === "function") syncCollieHeadTasksTrigger();
+  }
+  function isTopbarSidebarCollapsed() {
+    if (narrow()) return false;
+    if (isOverlaySidebarViewport()) return !sideOverlayOpen;
+    return !!sideCollapsed;
+  }
+  function expandSidebarToWorkers(opts = {}) {
+    const lg = $("#live-group");
+    if (lg && !lg.open) {
+      lg.open = true;
+      store.set("liveGroupOpen", true);
     }
+    setSideCollapsed(false);
+    const sideScrollEl = $(".side-scroll");
+    if (sideScrollEl) sideScrollEl.scrollTop = 0;
+    else lg?.scrollIntoView?.({ block: "nearest" });
+    const liveListEl = $("#live-list");
+    const focusTarget = opts.fromKeyboard
+      ? (liveListEl?.querySelector?.("a.item, button") || lg?.querySelector?.("summary") || liveListEl)
+      : (liveListEl || lg);
+    focusTarget?.focus?.({ preventScroll: true });
   }
   function setSideOverlayOpen(next, opts = {}) {
     const appEl = $("#app"), sf = $("#side-full") || $(".side .side-full");

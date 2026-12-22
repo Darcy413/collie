@@ -221,7 +221,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, currentSideW, easeOutSilk, setSideCollapsed, openWorkerDrawer, closeWorkerDrawer, openThreadDrawer, closeThreadDrawer, showFilePane, closeFilePane, switchNotebookTab, syncNotebookVisibility, renderPrefs, applyMode, curMode, curWdMode, syncDevModeUI, store, prefs };\n})();"
+  "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, currentSideW, easeOutSilk, setSideCollapsed, renderCollieHead, openWorkerDrawer, closeWorkerDrawer, openThreadDrawer, closeThreadDrawer, showFilePane, closeFilePane, switchNotebookTab, syncNotebookVisibility, renderPrefs, applyMode, curMode, curWdMode, syncDevModeUI, store, prefs };\n})();"
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
@@ -364,11 +364,10 @@ assert.equal(getEl("#app").classList.contains("has-worker"), true, "clicking Col
 T.closeWorkerDrawer({ immediate: true });
 
 T.setSideCollapsed(true);
-assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "sidebar starts collapsed before clicking rail workers entry");
-const railWorkerTarget = makeEl("rail-workers-btn", "BUTTON");
-railWorkerTarget.closest = (sel) => (sel.includes("#rail-workers-btn") ? railWorkerTarget : null);
-getEl("#rail-live").dispatch("click", { target: railWorkerTarget, button: 0, detail: 1 });
-assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "clicking compact workers summary icon in 54px rail smoothly expands sidebar");
+T.renderCollieHead();
+assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "sidebar starts collapsed before clicking topbar running tasks status");
+getEl("#collie-head-btn").dispatch("click", { target: getEl("#collie-head-human"), button: 0, detail: 1 });
+assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "clicking topbar • N 个任务在跑 while collapsed smoothly expands sidebar");
 getEl("#live-list").dispatch("click", { target: liveWorkerTarget, button: 0 });
 assert.equal(getEl("#app").classList.contains("has-worker"), true, "selecting worker from expanded sidebar opens right 3-in-1 worker drawer");
 

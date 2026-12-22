@@ -1613,6 +1613,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   .sr-agents {
     display: flex; flex-direction: column; align-items: center; gap: 5px; width: 100%;
   }
+  .sr-agents[hidden] { display: none; }
   .sr-agent {
     position: relative; display: grid; place-items: center;
     width: 34px; height: 34px; border: 1px solid transparent; border-radius: 9px;
@@ -1638,7 +1639,6 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
     box-shadow: 0 0 0 1.5px var(--bg-2);
     pointer-events: none;
   }
-  .sr-workers-btn .sr-dot { right: 5px; bottom: 5px; }
   .sr-agent.active .sr-dot { box-shadow: 0 0 0 1.5px var(--bg); }
   .sr-dot.working, .sr-dot.starting, .sr-dot.retrying { background: var(--fg); }
   .sr-dot.blocked { background: var(--attn); }

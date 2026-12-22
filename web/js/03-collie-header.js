@@ -109,6 +109,29 @@
   let chpSettingsHandledKey = "";
   let chpBusy = false, chpModelSaving = null, chpEffortSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
+  let chpTasksRunningText = "";
+  function syncCollieHeadTasksTrigger() {
+    const hit = $("#collie-head-state-hit");
+    if (!hit) return;
+    const canExpand = !!chpTasksRunningText
+      && typeof isTopbarSidebarCollapsed === "function"
+      && isTopbarSidebarCollapsed();
+    hit.classList?.toggle?.("is-side-trig", canExpand);
+    if (canExpand) {
+      const hint = tx("collie.head.tasksExpandHint", "{text} · 点击展开侧栏", { text: chpTasksRunningText });
+      if (hit.getAttribute?.("role") !== "button") hit.setAttribute?.("role", "button");
+      if (hit.getAttribute?.("tabindex") !== "0") hit.setAttribute?.("tabindex", "0");
+      if (hit.getAttribute?.("aria-controls") !== "side-full") hit.setAttribute?.("aria-controls", "side-full");
+      if (hit.getAttribute?.("aria-expanded") !== "false") hit.setAttribute?.("aria-expanded", "false");
+      if (hit.title !== hint) hit.setAttribute?.("title", hint);
+      if (hit.getAttribute?.("aria-label") !== hint) hit.setAttribute?.("aria-label", hint);
+    } else {
+      for (const attr of ["role", "tabindex", "aria-controls", "aria-expanded", "title", "aria-label"]) {
+        if (hit.hasAttribute?.(attr)) hit.removeAttribute?.(attr);
+      }
+      if (hit.title) hit.title = "";
+    }
+  }
   let chpReposRaf = 0;
   let chpEngines = null, chpEnginesLoaded = false;
   let chpEnginePreview = "", chpPreviewInfo = null, chpPreviewKind = "", chpPreviewModel = "";
@@ -502,6 +525,7 @@
     }
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
+    chpTasksRunningText = st.dot === "running" ? barText : "";
     const modelText = chpHeadModelText(r);
     const engKind = modelText ? chpHeadEngineKind(r) : "";
     const engHtml = engKind ? engineGlyph(engKind) : "";
@@ -550,6 +574,7 @@
       }
       if (ringSvg) ringSvg.classList.toggle("is-warn", !!st.warn);
     }
+    syncCollieHeadTasksTrigger();
     btn.setAttribute("aria-expanded", chpOpen ? "true" : "false");
     if (chpOpen) renderCollieHeadPop();
   }
@@ -1878,6 +1903,59 @@
     const btn = chpBtnEl(), pop = chpPopEl();
     if (!btn || !pop) return;
     chpInitBound = true;
+
+    const isTasksTrigHit = (target) => {
+      if (!target) return null;
+      const hit = $("#collie-head-state-hit");
+      if (!hit || !hit.classList?.contains?.("is-side-trig")) return null;
+      if (
+        target === hit
+        || target === $("#collie-head-human")
+        || target === $("#collie-head-dot")
+        || hit.contains?.(target)
+        || target.closest?.("#collie-head-state-hit") === hit
+      ) return hit;
+      return null;
+    };
+    const activateTasksTrig = (e, fromKeyboard) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      if (chpOpen || chpPopShown(pop)) closeCollieHeadPop();
+      if (typeof expandSidebarToWorkers === "function") {
+        expandSidebarToWorkers({ fromKeyboard });
+      }
+    };
+    const onTasksTrigClick = (e) => {
+      if (e.button && e.button !== 0) return;
+      if (!isTasksTrigHit(e.target)) return;
+      activateTasksTrig(e, e.detail === 0);
+    };
+    const onTasksTrigKeydown = (e) => {
+      if (!isTasksTrigHit(e.target)) return;
+      if (e.key === "Enter") {
+        activateTasksTrig(e, true);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+      }
+    };
+    const onTasksTrigKeyup = (e) => {
+      if (!isTasksTrigHit(e.target)) return;
+      if (e.key === " ") {
+        activateTasksTrig(e, true);
+      }
+    };
+    btn.addEventListener("click", onTasksTrigClick, true);
+    btn.addEventListener("keydown", onTasksTrigKeydown, true);
+    btn.addEventListener("keyup", onTasksTrigKeyup, true);
+    const stateHitEl = $("#collie-head-state-hit");
+    if (stateHitEl) {
+      stateHitEl.addEventListener("click", onTasksTrigClick);
+      stateHitEl.addEventListener("keydown", onTasksTrigKeydown);
+      stateHitEl.addEventListener("keyup", onTasksTrigKeyup);
+    }
 
     const openPop = () => {
       chpOpen = true;

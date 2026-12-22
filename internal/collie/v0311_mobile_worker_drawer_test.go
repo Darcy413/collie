@@ -24,7 +24,7 @@ const threadSrc = bundle.readWebAppThreadJS();
 // 1a) No <=1000px or >1000px gate blocking worker drawer on mobile/tablet entry points
 assert.ok(!/function openWorkerFromLink[\s\S]{0,220}innerWidth\s*<=\s*1000/.test(appSrc), "openWorkerFromLink must not block <=1000px");
 assert.ok(!/const handleSideWorkerClick[\s\S]{0,260}innerWidth\s*<=\s*1000/.test(appSrc), "handleSideWorkerClick must not block <=1000px");
-assert.ok(!/\$\("#rail-live"\)\?\.addEventListener\("click"[\s\S]{0,260}innerWidth\s*<=\s*1000/.test(appSrc), "#rail-live click handler must not block <=1000px");
+assert.ok(!/function expandSidebarToWorkers[\s\S]{0,260}innerWidth\s*<=\s*1000/.test(appSrc), "expandSidebarToWorkers must not block <=1000px tablet viewports");
 assert.ok(!/if \(h\.startsWith\("#\/w\/"\)\)[\s\S]{0,360}innerWidth\s*>\s*1000/.test(appSrc), "#/w/ route must not restrict drawer to >1000px");
 
 // 1b) Scroll containment on scrims & drawers (prevent background scroll bleed-through)
@@ -207,7 +207,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { getView: () => view, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setHist: (h) => { hist = h; }, setNotebookData: (d) => { notebookData = d; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveWorkerKey: () => activeWorkerKey, getActiveThreadRoot: () => activeThreadRoot, getWdHistId: () => wdHistId, getWdPaneId: () => wdPaneId, route, openWorkerDrawer, openWorkerFromAnywhere, closeWorkerDrawer, openThreadDrawer, closeThreadDrawer, syncNotebookVisibility, openFromNotebook, setVH, mountAppPanelsIfRegistered };\n})();"
+  "  globalThis.__test = { getView: () => view, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setHist: (h) => { hist = h; }, setNotebookData: (d) => { notebookData = d; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveWorkerKey: () => activeWorkerKey, getActiveThreadRoot: () => activeThreadRoot, getWdHistId: () => wdHistId, getWdPaneId: () => wdPaneId, route, renderCollieHead, openWorkerDrawer, openWorkerFromAnywhere, closeWorkerDrawer, openThreadDrawer, closeThreadDrawer, syncNotebookVisibility, openFromNotebook, setVH, mountAppPanelsIfRegistered };\n})();"
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
@@ -363,8 +363,9 @@ for (const w of [390, 768]) {
   T.closeThreadDrawer({ immediate: true });
 }
 
-// 2e) Tablet (768x1024) #/w/ deep route opens #worker-drawer & #rail-live expands sidebar to Worker list
+// 2e) Tablet (768x1024) #/w/ deep route opens #worker-drawer & topbar • N 个任务在跑 expands sidebar overlay to Worker list
 ctx.innerWidth = 768; ctx.innerHeight = 1024;
+T.setVH();
 ctx.location.hash = "#/w/fix-alpha";
 T.route();
 assert.equal(T.getView(), "collie");
@@ -373,11 +374,10 @@ assert.equal(getEl("#app").classList.contains("has-worker"), true, "#/w/ route o
 assert.equal(T.getActiveWorkerKey(), "fix-alpha");
 T.closeWorkerDrawer({ immediate: true });
 
-const railTarget = makeEl("rail-workers-btn", "BUTTON");
-railTarget.closest = (sel) => (sel.includes("#rail-workers-btn") ? railTarget : null);
-const railEv = getEl("#rail-live").dispatch("click", { target: railTarget, button: 0, detail: 1 });
-assert.equal(railEv.defaultPrevented, true, "#rail-live workers summary button expands sidebar overlay at <=1000px");
-assert.equal(getEl("#app").classList.contains("side-overlay-open"), true, "tablet #rail-workers-btn opens #side-full overlay");
+T.renderCollieHead();
+const topbarEv = getEl("#collie-head-btn").dispatch("click", { target: getEl("#collie-head-human"), button: 0, detail: 1 });
+assert.equal(topbarEv.defaultPrevented, true, "topbar • N 个任务在跑 expands sidebar overlay at 768px tablet viewport");
+assert.equal(getEl("#app").classList.contains("side-overlay-open"), true, "tablet topbar running tasks click opens #side-full overlay");
 const tabletSideTarget = makeEl("tablet-side-w", "A");
 tabletSideTarget.dataset.sideWorker = "fix-beta";
 tabletSideTarget.dataset.paneId = "p-live-2";

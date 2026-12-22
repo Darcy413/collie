@@ -8633,13 +8633,6 @@
         );
         b.classList.toggle("active", match);
       });
-      const railWorkersBtn = $("#rail-workers-btn");
-      if (railWorkersBtn) {
-        const workersActive = !!(wantWorker || (view === "pane" && current));
-        if (railWorkersBtn.classList?.contains?.("active") !== workersActive) {
-          railWorkersBtn.classList?.toggle?.("active", workersActive);
-        }
-      }
       const wantThread = view === "collie" && activeThreadRoot ? activeThreadRoot : "";
       sideEl.querySelectorAll(".item-th-btn.active").forEach((b) => {
         if (!wantThread || b.dataset.agentThread !== wantThread) {
@@ -10824,6 +10817,29 @@
   let chpSettingsHandledKey = "";
   let chpBusy = false, chpModelSaving = null, chpEffortSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
+  let chpTasksRunningText = "";
+  function syncCollieHeadTasksTrigger() {
+    const hit = $("#collie-head-state-hit");
+    if (!hit) return;
+    const canExpand = !!chpTasksRunningText
+      && typeof isTopbarSidebarCollapsed === "function"
+      && isTopbarSidebarCollapsed();
+    hit.classList?.toggle?.("is-side-trig", canExpand);
+    if (canExpand) {
+      const hint = tx("collie.head.tasksExpandHint", "{text} · 点击展开侧栏", { text: chpTasksRunningText });
+      if (hit.getAttribute?.("role") !== "button") hit.setAttribute?.("role", "button");
+      if (hit.getAttribute?.("tabindex") !== "0") hit.setAttribute?.("tabindex", "0");
+      if (hit.getAttribute?.("aria-controls") !== "side-full") hit.setAttribute?.("aria-controls", "side-full");
+      if (hit.getAttribute?.("aria-expanded") !== "false") hit.setAttribute?.("aria-expanded", "false");
+      if (hit.title !== hint) hit.setAttribute?.("title", hint);
+      if (hit.getAttribute?.("aria-label") !== hint) hit.setAttribute?.("aria-label", hint);
+    } else {
+      for (const attr of ["role", "tabindex", "aria-controls", "aria-expanded", "title", "aria-label"]) {
+        if (hit.hasAttribute?.(attr)) hit.removeAttribute?.(attr);
+      }
+      if (hit.title) hit.title = "";
+    }
+  }
   let chpReposRaf = 0;
   let chpEngines = null, chpEnginesLoaded = false;
   let chpEnginePreview = "", chpPreviewInfo = null, chpPreviewKind = "", chpPreviewModel = "";
@@ -11217,6 +11233,7 @@
     }
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
+    chpTasksRunningText = st.dot === "running" ? barText : "";
     const modelText = chpHeadModelText(r);
     const engKind = modelText ? chpHeadEngineKind(r) : "";
     const engHtml = engKind ? engineGlyph(engKind) : "";
@@ -11265,6 +11282,7 @@
       }
       if (ringSvg) ringSvg.classList.toggle("is-warn", !!st.warn);
     }
+    syncCollieHeadTasksTrigger();
     btn.setAttribute("aria-expanded", chpOpen ? "true" : "false");
     if (chpOpen) renderCollieHeadPop();
   }
@@ -12593,6 +12611,59 @@
     const btn = chpBtnEl(), pop = chpPopEl();
     if (!btn || !pop) return;
     chpInitBound = true;
+
+    const isTasksTrigHit = (target) => {
+      if (!target) return null;
+      const hit = $("#collie-head-state-hit");
+      if (!hit || !hit.classList?.contains?.("is-side-trig")) return null;
+      if (
+        target === hit
+        || target === $("#collie-head-human")
+        || target === $("#collie-head-dot")
+        || hit.contains?.(target)
+        || target.closest?.("#collie-head-state-hit") === hit
+      ) return hit;
+      return null;
+    };
+    const activateTasksTrig = (e, fromKeyboard) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      if (chpOpen || chpPopShown(pop)) closeCollieHeadPop();
+      if (typeof expandSidebarToWorkers === "function") {
+        expandSidebarToWorkers({ fromKeyboard });
+      }
+    };
+    const onTasksTrigClick = (e) => {
+      if (e.button && e.button !== 0) return;
+      if (!isTasksTrigHit(e.target)) return;
+      activateTasksTrig(e, e.detail === 0);
+    };
+    const onTasksTrigKeydown = (e) => {
+      if (!isTasksTrigHit(e.target)) return;
+      if (e.key === "Enter") {
+        activateTasksTrig(e, true);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+      }
+    };
+    const onTasksTrigKeyup = (e) => {
+      if (!isTasksTrigHit(e.target)) return;
+      if (e.key === " ") {
+        activateTasksTrig(e, true);
+      }
+    };
+    btn.addEventListener("click", onTasksTrigClick, true);
+    btn.addEventListener("keydown", onTasksTrigKeydown, true);
+    btn.addEventListener("keyup", onTasksTrigKeyup, true);
+    const stateHitEl = $("#collie-head-state-hit");
+    if (stateHitEl) {
+      stateHitEl.addEventListener("click", onTasksTrigClick);
+      stateHitEl.addEventListener("keydown", onTasksTrigKeydown);
+      stateHitEl.addEventListener("keyup", onTasksTrigKeyup);
+    }
 
     const openPop = () => {
       chpOpen = true;
@@ -35159,7 +35230,6 @@
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const EXT_STATE = new Proxy(EXT_STATE_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("ext.st." + p, t[p]) : t[p]; } });
   const LIVE_BUSY_STATUS = new Set(["working", "waiting", "starting", "retrying"]);
-  const RAIL_WORKERS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.5" r="3.5"/><path d="M3 19.5v-1.2a4.8 4.8 0 0 1 4.8-4.8h2.4a4.8 4.8 0 0 1 4.8 4.8v1.2M15.8 4.3a3.3 3.3 0 0 1 0 6.4M21 19.5v-1.2a4.6 4.6 0 0 0-3.3-4.4"/></svg>';
   const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
   // Maintain the minimal dominating set (<= 5 entries sorted by created desc) per
   // normalized topic so hasNewerSameTopicTakeover answers any (name, pane_id, created)
@@ -35573,61 +35643,13 @@
     // Active pane settles straight into read-done on completion.
     if (view === "pane" && current) markPaneSeen(current);
 
-    // Collapsed 54px Icon Rail: single compact Workers summary trigger (Scheme A, #t81896)
+    // Collapsed 54px Icon Rail stays pure & minimal (zero extra worker icons or dot noise, #t82102)
     const railLiveEl = $("#rail-live");
     const railSepEl = $("#rail-live-sep");
+    if (railSepEl && !railSepEl.hidden) railSepEl.hidden = true;
     if (railLiveEl) {
-      if (railSepEl && railSepEl.hidden) railSepEl.hidden = false;
-      let extBlocked = 0, runningNow = 0, waitingNow = 0, doneUnread = 0;
-      for (let i = 0; i < live.length; i++) {
-        const s = live[i];
-        const st = s.pane_id ? effectiveAgentStatus(s) : s.status;
-        if (!s.pane_id && st === "blocked") extBlocked++;
-        else if (st === "working" || st === "starting" || st === "retrying") runningNow++;
-        else if (st === "waiting") waitingNow++;
-        else if (s.pane_id && st === "done") doneUnread++;
-      }
-      const blockedTotal = blockedPanes.length + extBlocked;
-      const errTotal = activeErrPanes.length;
-      const busyTotal = runningNow + waitingNow;
-      const railDotSt = blockedTotal > 0 ? "blocked"
-        : errTotal > 0 ? "error"
-        : runningNow > 0 ? "working"
-        : waitingNow > 0 ? "waiting"
-        : doneUnread > 0 ? "done"
-        : "";
-      const tipParts = [];
-      if (busyTotal > 0) tipParts.push(tx("side.liveAllRunning", "{n} 个在跑", { n: busyTotal }));
-      if (blockedTotal > 0) tipParts.push(tx("side.liveBlockedCount", "{n} 等你", { n: blockedTotal }));
-      if (errTotal > 0) tipParts.push(tx("side.liveErrCount", "{n} 异常", { n: errTotal }));
-      if (!tipParts.length && doneUnread > 0) tipParts.push(tx("side.liveDoneCount", "{n} 刚完工", { n: doneUnread }));
-      const railTip = tipParts.length
-        ? tx("side.railWorkersTip", "工作中 · {text}", { text: tipParts.join(" · ") })
-        : tx("side.railWorkers", "工作中");
-      const sideExpanded = drawerShell().isOverlaySidebar()
-        ? !!drawerShell().sidebarOverlayOpen
-        : !drawerShell().sidebarCollapsed;
-      const expStr = sideExpanded ? "true" : "false";
-      if (railLiveEl.firstElementChild?.id === "rail-workers-btn") {
-        const railBtn = railLiveEl.firstElementChild;
-        const railDot = $("#rail-workers-dot");
-        if (railBtn.title !== railTip) railBtn.title = railTip;
-        if (railBtn.getAttribute?.("aria-label") !== railTip) railBtn.setAttribute?.("aria-label", railTip);
-        if (railBtn.getAttribute?.("aria-expanded") !== expStr) railBtn.setAttribute?.("aria-expanded", expStr);
-        if (railDot) {
-          const wantDotHid = !railDotSt;
-          if (railDot.hidden !== wantDotHid) railDot.hidden = wantDotHid;
-          const dotCls = railDotSt ? `sr-dot ${railDotSt}` : "sr-dot";
-          if (railDot.className !== dotCls) railDot.className = dotCls;
-        }
-      } else {
-        const dotAttr = railDotSt ? `class="sr-dot ${esc(railDotSt)}"` : 'class="sr-dot" hidden';
-        const html = `<button type="button" class="sr-btn sr-workers-btn" id="rail-workers-btn" aria-controls="side-full" aria-expanded="${expStr}" title="${esc(railTip)}" aria-label="${esc(railTip)}">${RAIL_WORKERS_SVG}<span ${dotAttr} id="rail-workers-dot" aria-hidden="true"></span></button>`;
-        if (railLiveEl._railHtml !== html) {
-          railLiveEl._railHtml = html;
-          railLiveEl.innerHTML = html;
-        }
-      }
+      if (!railLiveEl.hidden) railLiveEl.hidden = true;
+      if (railLiveEl.innerHTML) railLiveEl.innerHTML = "";
     }
 
     const recentCntEl = $("#recent-inline-cnt");
@@ -35896,25 +35918,6 @@
       return;
     }
     handleSideWorkerClick(ev);
-  });
-  $("#rail-live")?.addEventListener("click", (ev) => {
-    if (ev.button && ev.button !== 0) return;
-    const btn = ev.target?.closest?.("#rail-workers-btn, .sr-workers-btn");
-    if (!btn) return;
-    ev.preventDefault();
-    if (liveGroup && !liveGroup.open) {
-      liveGroup.open = true;
-      store.set("liveGroupOpen", true);
-    }
-    drawerShell().setSidebarCollapsed(false);
-    const sideScrollEl = $(".side-scroll");
-    if (sideScrollEl) sideScrollEl.scrollTop = 0;
-    else liveGroup?.scrollIntoView?.({ block: "nearest" });
-    const liveListEl = $("#live-list");
-    const focusTarget = ev.detail === 0
-      ? (liveListEl?.querySelector?.("a.item, button") || liveGroup?.querySelector?.("summary") || liveListEl)
-      : (liveListEl || liveGroup);
-    focusTarget?.focus?.({ preventScroll: true });
   });
   $("#recent-add-btn")?.addEventListener("click", (e) => {
     e.preventDefault();
@@ -54599,11 +54602,28 @@
       tb.setAttribute("aria-pressed", collapsed ? "true" : "false");
       tb.setAttribute("aria-expanded", collapsed ? "false" : "true");
     }
-    const rw = $("#rail-workers-btn");
-    if (rw) {
-      const exp = collapsed ? "false" : "true";
-      if (rw.getAttribute?.("aria-expanded") !== exp) rw.setAttribute?.("aria-expanded", exp);
+    if (typeof syncCollieHeadTasksTrigger === "function") syncCollieHeadTasksTrigger();
+  }
+  function isTopbarSidebarCollapsed() {
+    if (narrow()) return false;
+    if (isOverlaySidebarViewport()) return !sideOverlayOpen;
+    return !!sideCollapsed;
+  }
+  function expandSidebarToWorkers(opts = {}) {
+    const lg = $("#live-group");
+    if (lg && !lg.open) {
+      lg.open = true;
+      store.set("liveGroupOpen", true);
     }
+    setSideCollapsed(false);
+    const sideScrollEl = $(".side-scroll");
+    if (sideScrollEl) sideScrollEl.scrollTop = 0;
+    else lg?.scrollIntoView?.({ block: "nearest" });
+    const liveListEl = $("#live-list");
+    const focusTarget = opts.fromKeyboard
+      ? (liveListEl?.querySelector?.("a.item, button") || lg?.querySelector?.("summary") || liveListEl)
+      : (liveListEl || lg);
+    focusTarget?.focus?.({ preventScroll: true });
   }
   function setSideOverlayOpen(next, opts = {}) {
     const appEl = $("#app"), sf = $("#side-full") || $(".side .side-full");

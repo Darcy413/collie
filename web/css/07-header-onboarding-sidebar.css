@@ -2,10 +2,14 @@
 /* ── Trigger: two-line decoupled header tracks ── */
 #v-collie .chp-title { display: flex; align-items: center; min-width: 0; overflow: visible; }
 #collie-head-btn { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1.5px; max-width: calc(100% + 8px); min-width: 0; padding: 4px 8px; margin-left: -8px; border: 0; border-radius: 9px; background: transparent; color: var(--fg); font: inherit; line-height: 1.25; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; anchor-name: --chp-anchor; transition: background-color .14s ease-out, scale .1s ease-out; }
-#collie-head-btn:hover, #collie-head-btn[aria-expanded="true"] { background: var(--bg-2); }
+#collie-head-btn:hover:not(:has(.chp-state-hit.is-side-trig:hover)), #collie-head-btn[aria-expanded="true"] { background: var(--bg-2); }
 #collie-head-btn:active { scale: .985; }
 #collie-head-btn:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
 .chp-top { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 18px; }
+.chp-state-hit { display: inline-flex; align-items: center; gap: inherit; min-width: 0; }
+.chp-state-hit.is-side-trig { cursor: pointer; transition: opacity .14s ease-out; }
+.chp-state-hit.is-side-trig:hover { opacity: .68; }
+.chp-state-hit.is-side-trig:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; border-radius: 4px; }
 #collie-head-btn .plan-title, #collie-head-human, #collie-head-model { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #collie-head-btn .plan-title { font-weight: 600; font-size: 14px; letter-spacing: -.012em; color: var(--fg); flex: none; max-width: 160px; }
 .chp-dot-slot { display: inline-flex; align-items: center; justify-content: center; width: 11px; height: 11px; flex: none; }
@@ -24,9 +28,9 @@
 .chp-effort { flex: none; white-space: nowrap; font-weight: 400; color: var(--fg-3); opacity: .76; }
 .chp-effort[hidden] { display: none; }
 #collie-head-btn .hdr-chev { flex: none; width: 10.5px; height: 10.5px; color: var(--fg-3); opacity: .72; transition: transform .18s var(--ease-out-expo), opacity .14s ease-out, color .14s ease-out; }
-#collie-head-btn:hover .chp-sub, #collie-head-btn[aria-expanded="true"] .chp-sub { color: var(--fg-2); }
-#collie-head-btn:hover .chp-eng, #collie-head-btn[aria-expanded="true"] .chp-eng { opacity: .8; }
-#collie-head-btn:hover .hdr-chev, #collie-head-btn[aria-expanded="true"] .hdr-chev { opacity: 1; color: var(--fg-2); }
+#collie-head-btn:hover:not(:has(.chp-state-hit.is-side-trig:hover)) .chp-sub, #collie-head-btn[aria-expanded="true"] .chp-sub { color: var(--fg-2); }
+#collie-head-btn:hover:not(:has(.chp-state-hit.is-side-trig:hover)) .chp-eng, #collie-head-btn[aria-expanded="true"] .chp-eng { opacity: .8; }
+#collie-head-btn:hover:not(:has(.chp-state-hit.is-side-trig:hover)) .hdr-chev, #collie-head-btn[aria-expanded="true"] .hdr-chev { opacity: 1; color: var(--fg-2); }
 #collie-head-btn[aria-expanded="true"] .hdr-chev { transform: rotate(180deg); }
 @container collie-top (inline-size <= 430px) {
   #v-collie .d-head { gap: 5px; }
@@ -36,7 +40,7 @@
   .chp-sub { font-size: 11px; min-height: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #collie-head-btn, .chp-sub, .chp-eng, #collie-head-btn .hdr-chev, .chp-warn .c-ring-fill { transition: none; }
+  #collie-head-btn, .chp-state-hit.is-side-trig, .chp-sub, .chp-eng, #collie-head-btn .hdr-chev, .chp-warn .c-ring-fill { transition: none; }
   #collie-head-btn:active { scale: none; }
 }
 @media (forced-colors: active) {
