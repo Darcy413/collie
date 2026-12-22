@@ -226,8 +226,8 @@ func TestRouterPromptBehavioralAnchorsAndProgressiveDisclosure(t *testing.T) {
 		// Grounding floor, direct-read boundary & anti-blocking triage mental model
 		"State only verified facts and numbers",
 		"ready local memory, short reports, or a worker screen directly only when no worker is needed",
-		"passing long reports, skills, or data as pointers",
-		"remote scans, live checks, or hit errors or missing tools",
+		"If human or external asks need repo code, git diffs, build logs, screenshots",
+		"long files, skills, data, probes, remote scans, live checks, or errors, hand off with pointers",
 		"reply only what is pending",
 		// Per-topic fast reply (ready/light first) + explicit non-blocking exit
 		"In multi-event batches",

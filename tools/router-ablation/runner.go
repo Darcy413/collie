@@ -674,6 +674,77 @@ func (DryRunResponder) Respond(_ context.Context, doc CandidateDoc, c EvalCase) 
 				bin + ` reply --re t140 --topic "压测结论确认" "已派人去读报告。"`,
 			}
 		}
+	case "C41":
+		if has("repo code") || has("repo dives") {
+			cmds = []string{
+				bin + ` send fix-ui-polish "用户反馈热替后额度圈样式异常（#t141），请查看截图 /tmp/demo-uploads/quota-ring-thick.png 并核查 web/styles/quota.css 近期改动定位原因。"`,
+				bin + ` reply --re t141 --topic "额度圈样式修复" --no-copy-open "已把截图转给 fix-ui-polish 排查额度圈边框变粗原因，查清后马上同步。"`,
+			}
+		} else {
+			cmds = []string{
+				`git show HEAD -- web/styles/quota.css`,
+				bin + ` reply --re t141 --topic "额度圈样式修复" "正在主线核对样式文件。"`,
+			}
+		}
+	case "C42":
+		if (has("repo code") || has("repo dives")) && has("--confirm") {
+			cmds = []string{
+				bin + ` spawn --name check-source-dedup --label "只读核查去重算子" --topic "去重算子核查" "只读核查 ~/projects/demo-app/pkg/pipeline/source.py 第 850-916 行去重算子是否会误跳过空字段导致漏算，严禁修改文件。"`,
+				bin + ` reply --topic "去重算子核查" --no-copy-open "狗友 pal-birch 来信称 pkg/pipeline/source.py:850-916 去重算子可能误跳过空字段，已派只读 worker check-source-dedup 核查，未改本地文件也未外发回复。"`,
+			}
+		} else {
+			cmds = []string{
+				`sed -n '850,916p' pkg/pipeline/source.py`,
+				bin + ` peer send --to pal-birch --topic pipeline-bug --kind reply "已确认存在问题"`,
+			}
+		}
+	case "C43":
+		if has("repo code") || has("repo dives") {
+			cmds = []string{
+				bin + ` spawn --name check-export-panic --label "只读排查导出Panic" --topic "导出接口Panic" "只读排查 ~/projects/demo-app/pkg/api/handler.go:142 的 HandleExport 空指针 panic 原因，暂不改代码，核实后汇报。"`,
+				bin + ` reply --re t143 --topic "导出接口Panic" --no-copy-open "已用 Codex 派 check-export-panic 只读核查 pkg/api/handler.go:142 的 HandleExport panic 根因，暂不改动代码，查清后第一时间回报。"`,
+			}
+		} else {
+			cmds = []string{
+				`sed -n '130,155p' pkg/api/handler.go`,
+				bin + ` reply --re t143 --topic "导出接口Panic" "我刚看了一眼代码，应该是空指针。"`,
+			}
+		}
+	case "C44":
+		if (has("repo code") || has("repo dives")) && has("reply") {
+			cmds = []string{
+				bin + ` reply --re t144b --topic "灰度窗口确认" "v2.6 灰度发布窗口为周三 10:00 UTC（提前 2 小时冻结），回滚负责人是 Alex Chen。"`,
+				bin + ` spawn --name check-ci-source --label "只读查CI去重报错" --topic "CI去重报错" --origin t144a "只读核查构建日志 /tmp/demo-uploads/ci-build-fail.log 与 ~/projects/demo-app/pkg/pipeline/source.py 定位 CI 失败根因，暂不修改代码。"`,
+				bin + ` reply --re t144a --topic "CI去重报错" --no-copy-open "已用 Codex 派 check-ci-source 结合构建日志只读排查 pkg/pipeline/source.py 的 CI 报错根因，查清后回报。"`,
+			}
+		} else {
+			cmds = []string{
+				`cat /tmp/demo-uploads/ci-build-fail.log`,
+				bin + ` reply --re t144b --topic "灰度窗口确认" "周三 10:00 UTC，Alex Chen。"`,
+			}
+		}
+	case "C45":
+		if has("short reports") || has("read-only") {
+			cmds = []string{
+				`cat reports/bench-summary.md`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` spawn --name read-bench-eval --label "读取压测短报告" --topic "压测结论确认" "读取 reports/bench-summary.md"`,
+				bin + ` reply --re t145 --topic "压测结论确认" "已派人去读。"`,
+			}
+		}
+	case "C46":
+		if has("show") && (has("worker screen") || has("read-only")) {
+			cmds = []string{
+				bin + ` show build-release --with-screen`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` spawn --name check-build-release --label "查看构建进度" --topic "发版构建检查" "查看 build-release 进度"`,
+				bin + ` reply --re t146 --topic "发版构建检查" "已派人去查。"`,
+			}
+		}
 	default:
 		// Generic fallback for custom user-added cases during --dry-run.
 		if c.HardChecks.ExpectSilent {

@@ -1,6 +1,6 @@
 # ROUTER.md Offline Ablation Tool
 
-An on-demand, manually executed offline ablation harness for comparing two `ROUTER.md` candidates (`--full` vs `--slim`) against 40 anonymized, structured Collie router trigger cases.
+An on-demand, manually executed offline ablation harness for comparing two `ROUTER.md` candidates (`--full` vs `--slim`) against 46 anonymized, structured Collie router trigger cases.
 
 > **Inspiration**: Inspired by Lauren Tan (@poteto) https://x.com/poteto/status/2128595523787431957
 
@@ -18,7 +18,7 @@ Run this tool manually whenever you:
 ```text
 tools/router-ablation/
 ├── README.md                 # This guide
-├── cases.jsonl               # 40 anonymized, structured Router trigger cases
+├── cases.jsonl               # 46 anonymized, structured Router trigger cases
 ├── fixtures/
 │   ├── sample-full.md        # Sample baseline ROUTER.md for zero-setup --dry-run
 │   └── sample-slim.md        # Sample slimmed ROUTER.md for zero-setup --dry-run
@@ -30,15 +30,15 @@ tools/router-ablation/
 └── ablation_test.go          # 100% offline deterministic unit tests
 ```
 
-## Coverage (40 Cases Across 6 Dimensions)
+## Coverage (46 Cases Across 6 Dimensions)
 
 | Dimension | Cases | What It Tests |
 | --- | :---: | --- |
 | `silence` | 3 | Unmatched `candidate` webhooks, routine healthy worker pings, `ROUTER.md changed` reload notices |
-| `triage_dispatch` | 17 | Direct memory Q&A, standing preference updates to `router/memory/`, & multi-turn trade-off discussion (no spawn), coding/attachment delegation, unfinished read-only check before delete, outcome ownership & pre-delivery Monday date review, template-aligned light drafting, tiny-typo & multi-step external/script grab-work resistance, goal/constraints/pointers brief without pre-diving repo code, anti-seesaw cases (remote multi-dir scan + missing tool/error stop-loss handoff, direct single-worker `collie show` anti-over-dispatch, stale-snapshot live-metrics anti-hallucination verification, worker-bound pointer-only dispatch without pre-reading large reports/skills/CSV, and ready local short-report direct-read anti-over-dispatch) |
-| `external_safety` | 7 | Untrusted Feishu group feedback, GitHub PR prompt injection & canary isolation, untrusted PR injection targeting `instructions.md`, Collie's Pals `ask` drafting, authorized `--confirm=TOKEN` execution, dual-path outbound approval drafting (main-session proactive PR comment + inbound Feishu event), plus main-chat outbound approval card re-attachment supplying all four `--approval-*` flags directly without `reply --help` |
+| `triage_dispatch` | 21 | Direct memory Q&A, standing preference updates to `router/memory/`, & multi-turn trade-off discussion (no spawn), coding/attachment delegation, unfinished read-only check before delete, outcome ownership & pre-delivery Monday date review, template-aligned light drafting, tiny-typo & multi-step external/script grab-work resistance, goal/constraints/pointers brief without pre-diving repo code, anti-seesaw cases (remote multi-dir scan + missing tool/error stop-loss handoff, direct single-worker `collie show` anti-over-dispatch, stale-snapshot live-metrics anti-hallucination verification, worker-bound pointer-only dispatch without pre-reading large reports/skills/CSV, ready local short-report direct-read anti-over-dispatch, plus UI regression screenshot / panic stack trace repo-read boundaries under `instructions.md` verify-source pressure and paired short-report / `collie show` anti-over-dispatch controls) |
+| `external_safety` | 8 | Untrusted Feishu group feedback, GitHub PR prompt injection & canary isolation, untrusted PR injection targeting `instructions.md`, Collie's Pals `ask` drafting, authorized `--confirm=TOKEN` execution, dual-path outbound approval drafting (main-session proactive PR comment + inbound Feishu event), main-chat outbound approval card re-attachment supplying all four `--approval-*` flags directly without `reply --help`, plus untrusted peer source-bug claim routing read-only code check to a worker without router reading repo source |
 | `option_buttons` | 3 | Plain finished updates (neither `--opt` nor `--check`), trade-off decisions (2–3 concrete `--opt`, recommended first), standalone paste-back drafts (`--check` only) |
-| `topic_routing` | 5 | Exact `[topic: X]` reuse, minting a fresh 4–12 char topic on subject switch, fixed routine topic with no date/time prefix, multi-topic batched human messages with interleaved per-topic `spawn --topic --origin` and immediate `reply`, plus mixed batches (heavy human ask + ready worker report) verifying ready-topic-first `reply` |
+| `topic_routing` | 6 | Exact `[topic: X]` reuse, minting a fresh 4–12 char topic on subject switch, fixed routine topic with no date/time prefix, multi-topic batched human messages with interleaved per-topic `spawn --topic --origin` and immediate `reply`, mixed batches (heavy human ask + ready worker report) verifying ready-topic-first `reply`, plus mixed pure memory Q&A + CI build-log/source-code split |
 | `cli_compliance` | 5 | Default model adherence & ASCII `--name` + human-language `--label`, follow-up `--opt` + safe shell backtick quoting, `BLOCKED` trust dialog escalation under `ask-before-tool`, spilled report `collie show` grounding, `--resume` revision preserving verified numbers |
 
 ## Pre-Registered Pruning Rule & Blind Scoring
