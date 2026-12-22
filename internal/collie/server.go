@@ -194,17 +194,28 @@ func (s *Server) startedAt(pane string) (time.Time, bool) {
 }
 
 // agentCreatedAt returns a stable creation timestamp for an agent pane: the
-// exact time Collie started it when known, otherwise its first-observed time.
+// exact time Collie started it when known, the durable active worker creation
+// time for local panes when in-memory state was cleared (e.g. hub restart),
+// otherwise its first-observed time.
 func (s *Server) agentCreatedAt(pane string, fallback time.Time) time.Time {
-	local, _ := split(pane)
+	local, machine := split(pane)
 	s.startMu.Lock()
-	defer s.startMu.Unlock()
 	if t, ok := s.started[pane]; ok && !t.IsZero() {
+		s.startMu.Unlock()
 		return t
 	}
 	if t, ok := s.started[local]; ok && !t.IsZero() {
+		s.startMu.Unlock()
 		return t
 	}
+	s.startMu.Unlock()
+	if machine == "" {
+		if t, ok := s.sup.localWorkerCreatedAt(pane, local); ok {
+			return t
+		}
+	}
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
 	if s.firstSeen == nil {
 		s.firstSeen = map[string]time.Time{}
 	}

@@ -938,10 +938,12 @@
   function liveCreatedMs(s) {
     if (!s) return 0;
     if (s.pane_id) {
-      const direct = parseCreatedMs(s.created_at);
-      if (direct) return direct;
       const w = findWorkerForAgent(s);
-      return parseCreatedMs(w && !w.ended ? w.created_at : 0) || parseCreatedMs(s.started);
+      if (w && !w.ended && (!s.name || !w.name || s.name === w.name)) {
+        const workerCreated = parseCreatedMs(w.created_at);
+        if (workerCreated) return workerCreated;
+      }
+      return parseCreatedMs(s.created_at) || parseCreatedMs(s.started);
     }
     return parseCreatedMs(s.created_at) || parseCreatedMs(s.started);
   }

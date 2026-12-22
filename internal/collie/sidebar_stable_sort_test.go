@@ -249,6 +249,31 @@ func TestSidebarStableSortBackend(t *testing.T) {
 		}
 	}
 
+	// 3b) agentCreatedAt falls back to durable active local worker CreatedAt when
+	// in-memory started/firstSeen are empty (e.g. hub restart + transient unmatched pane),
+	// and never adopts an ended worker's CreatedAt.
+	sp.mu.Lock()
+	st.Workers["wk-ended-reused"] = &Worker{
+		Name: "wk-ended-reused", Kind: "agy", PaneID: "w8:p1", WorkspaceID: "w8",
+		CreatedAt: base.Add(-90 * time.Minute), Status: "gone", Ended: true,
+	}
+	sp.mu.Unlock()
+	srv.startMu.Lock()
+	delete(srv.started, "w2:p1")
+	delete(srv.firstSeen, "w2:p1")
+	delete(srv.started, "w8:p1")
+	delete(srv.firstSeen, "w8:p1")
+	srv.startMu.Unlock()
+	if got := srv.agentCreatedAt("w2:p1", base); !got.Equal(base.Add(-30 * time.Minute)) {
+		t.Fatalf("agentCreatedAt(w2:p1) = %v, want durable worker CreatedAt %v", got, base.Add(-30*time.Minute))
+	}
+	if got := srv.agentCreatedAt("w8:p1", base); !got.Equal(base) {
+		t.Fatalf("agentCreatedAt(w8:p1) = %v, want fallback %v (ended worker must not hijack)", got, base)
+	}
+	sp.mu.Lock()
+	delete(st.Workers, "wk-ended-reused")
+	sp.mu.Unlock()
+
 	// 4) superState Workers sort is deterministic even under equal CreatedAt (immune to Go map randomization).
 	wantWorkers := []string{"wk-new", "wk-tie-a", "wk-tie-b", "wk-old"}
 	for i := 0; i < 30; i++ {
@@ -576,6 +601,36 @@ T.setState({
 });
 T.renderSide();
 assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w5:p1", "w6:p1"], "reused pane keeps its own newer created_at instead of old ended worker");
+
+// 5) Active worker with immutable worker.created_at (25m ago) must NOT jump to top or reset age to <1m
+// even when pane agent.created_at / started are refreshed to "now" (e.g. agy waiting/refresh).
+const realNow = Date.now();
+const worker25m = new Date(realNow - 25 * 60000).toISOString();
+const worker5m = new Date(realNow - 5 * 60000).toISOString();
+const refreshedNow = new Date(realNow - 5000).toISOString();
+T.setExt([]);
+T.setSup({
+  router: { status: "idle", alive: true },
+  entries: [],
+  workers: [
+    { name: "agy-old", kind: "agy", pane_id: "w10:p1", status: "waiting", created_at: worker25m, ended: false },
+    { name: "codex-new", kind: "codex", pane_id: "w11:p1", status: "working", created_at: worker5m, ended: false },
+  ],
+});
+T.setState({
+  ok: true,
+  agents: [
+    { pane_id: "w10:p1", name: "agy-old", kind: "agy", status: "waiting", is_agent: true, cwd: "/tmp/api", created_at: refreshedNow, started: refreshedNow },
+    { pane_id: "w11:p1", name: "codex-new", kind: "codex", status: "working", is_agent: true, cwd: "/tmp/api", created_at: worker5m },
+  ],
+  shells: [],
+  machines: [],
+});
+T.renderSide();
+const agyHtml = getEl("#live-list").innerHTML;
+assert.deepEqual(hrefIds(agyHtml), ["w11:p1", "w10:p1"], "active worker keeps immutable worker.created_at order and does not jump to top when pane created_at/started refresh");
+const agyRow = agyHtml.match(/<li[^>]*>(?:(?!<\/li>)[\s\S])*w10%3Ap1(?:(?!<\/li>)[\s\S])*<\/li>/)?.[0] || "";
+assert.ok(agyRow.includes(">25m</span>") && !agyRow.includes("<1m"), "active worker age stays 25m instead of resetting to <1m: " + agyRow);
 
 console.log("OK: all sidebar stable created_at DESC sort UI contracts passed");
 `
