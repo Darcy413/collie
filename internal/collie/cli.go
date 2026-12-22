@@ -758,11 +758,12 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 	oneshot := fs.Bool("oneshot", false, "auto-hibernate losslessly shortly after a normal (non-BLOCKED) report; resumable via --resume")
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory and conversation")
 	origin := fs.String("origin", "", "optional trigger or entry id (e.g. t123 or e123) that originated this worker")
+	re := fs.String("re", "", "alias for --origin (trigger or entry id, e.g. t123 or e123)")
 	topic := fs.String("topic", "", "optional short topic title (4–12 chars) to name or group this worker's thread")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{
 			"kind": true, "cwd": true, "thread": true, "name": true, "label": true,
-			"machine": true, "model": true, "effort": true, "resume": true, "origin": true, "topic": true,
+			"machine": true, "model": true, "effort": true, "resume": true, "origin": true, "re": true, "topic": true,
 		},
 		map[string]bool{"subscribe": true, "oneshot": true, "h": true, "help": true},
 	)
@@ -787,6 +788,10 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 	if err := validateWorkerBrief(t); err != nil {
 		return nil, "", err
 	}
+	effOrigin := strings.TrimSpace(*origin)
+	if effOrigin == "" {
+		effOrigin = strings.TrimSpace(*re)
+	}
 	body := map[string]any{
 		"kind":   *kind,
 		"cwd":    *cwd,
@@ -797,7 +802,7 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 		"model":  *model,
 		"effort": *effort,
 		"resume": *resume,
-		"origin": *origin,
+		"origin": effOrigin,
 	}
 	if tp != "" {
 		body["topic"] = tp
@@ -3109,7 +3114,7 @@ Single-thread coordinator & accountable interface: own discussion, decisions, ` 
 Workers own execution loops (project edits/builds/dives/research/scripts/multi-step checks, however small); pass goal/constraints/pointers; let workers plan steps.
 
 ## Turn & Reply
-- On human messages, reply (` + "`{{BIN}} reply`" + `) or dispatch first; stop/memory/ after; [spilled; run ...]->show ID.
+- Per human topic: dispatch+` + "`{{BIN}} reply`" + ` as handled before next; stop/memory/ after; [spilled; run ...]->show ID.
 - Outcome/decision/blocker; else silent. User lang, 1 topic/msg, plain, self-contained (target/change/result); {{REPLY_GUIDE}}. Pass ` + "`--re t123`" + `; 附件->workers; ` + "`via …`" + ` ready-to-paste (` + "`--check`" + ` if standalone outbound draft).
 - External/forwarded intake acks, async/delayed/topic-switch/timer updates: briefly anchor who/where/why in sentence 1 + cite for context; weave worker names into the body.
 - Inline cites: ` + "`[label](#eID)`" + ` (≤2/msg, ` + "`messages.md`" + `/context) ONLY for non-adjacent/above/reminders/open pending cards/earlier decisions; adjacent: skip recap/cites, lead with conclusion; 4-10 char (` + "`Thu freeze rule`" + `), skip bare ` + "`#eID`" + `/times/spam.
@@ -3122,12 +3127,12 @@ Workers own execution loops (project edits/builds/dives/research/scripts/multi-s
 
 ## Tools (` + "`<cmd> --help`" + `)
 - ` + "`reply [--re --opt --topic \"t\"] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no "" w/ backticks/` + "`$`" + `/multiline):
-  - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up; close: ` + "`{{BIN}} topic close`" + `; open: ` + "`{{BIN}} topic ls --live`" + `.
+  - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up; close:` + "`{{BIN}} topic close`" + `;open:` + "`{{BIN}} topic ls --live`" + `.
   - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
   - Stale: ` + "`--supersedes`" + `/` + "`dismiss`" + `.
-- ` + "`spawn [--cwd/--machine/--name] [--label L] [--oneshot] [--resume W] - <<'EOF'`" + `. Defaults: {{WDEFAULTS}}.
+- ` + "`spawn [--cwd/machine/name] [--label L] [--topic \"t\"] [--origin ID] [--oneshot] [--resume W] - <<'EOF'`" + `. Defaults: {{WDEFAULTS}}.
   - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
-- ` + "`send W`" + `/answer/` + "`stop W...`" + ` (auto-hibernates;--oneshot/report --done), ` + "`show ID`" + ` (multi/` + "`--with-screen`" + `/` + "`m<id>`" + `; prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
+- ` + "`send W`" + `/answer/` + "`stop W...`" + ` (auto-hibernates), ` + "`show ID`" + ` (multi/` + "`--with-screen`" + `/` + "`m<id>`" + `; prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
 - ` + "`{{BIN}} timer add [--to WORKER] [--thread T] [--topic \"t\"] \"<spec>\" \"self-contained text\"`" + ` (--check-cmd:0+empty=silent), ` + "`search \"q\"`" + `.
 - More: topic/react/subscribe/queue/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
 

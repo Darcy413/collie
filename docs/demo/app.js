@@ -25919,6 +25919,25 @@
     return { curThreadInfo, knownThreadInfo };
   }
 
+  function spawnAttributionFingerprint(allEntries) {
+    if (!Array.isArray(allEntries) || !allEntries.length) return "0";
+    const byName = getWorkerLookup().byName;
+    let h = 2166136261;
+    let count = 0;
+    for (let i = 0; i < allEntries.length; i++) {
+      const e = allEntries[i];
+      if (!e || e.role !== "event" || e.tone !== "spawn") continue;
+      count++;
+      const ref = String(e.ref || "").trim();
+      const w = ref ? byName.get(ref) : null;
+      h = fnvHashStr(h, e.id || ref);
+      h = fnvHashStr(h, e.topic || "");
+      h = fnvHashStr(h, w?.topic || "");
+      h = fnvHashStr(h, w?.origin_entry || "");
+    }
+    return count ? `${count}:${h >>> 0}` : "0";
+  }
+
   function computeSuperBodyKey({ isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, actionPendIds, pinList, onbActiveNow, routerAuthErr, routerRegionErr }) {
     return [
       curLang(),
@@ -25947,6 +25966,7 @@
       pendingChatDeleteSig(),
       delegateDecisionPrefSig(),
       superThreadWorkerFingerprint(),
+      spawnAttributionFingerprint(allEntries),
       superAsksGen,
       onbActiveNow ? onbBodyPart() : "onb-off",
       routerAuthErr ? `${routerAuthErr.code}:${routerAuthErr.reason || ""}:${routerAuthErr.kind || ""}:${routerAuthErr.login_cmd || ""}:${routerAuthErr.at || ""}` : "",
@@ -26817,6 +26837,26 @@
     return out;
   }
 
+  function resolveSpawnTopicDisplay(sp, workerByNameMap, threadInfo) {
+    const direct = cleanTopicText(sp?.topic || "");
+    if (direct) return direct;
+    const spRef = String(sp?.ref || "").trim();
+    const wRec = spRef ? (workerByNameMap?.get(spRef) || null) : null;
+    const wt = cleanTopicText(wRec?.topic || "");
+    if (wt) return wt;
+    const origId = typeof wRec?.origin_entry === "string" ? wRec.origin_entry.trim() : "";
+    if (origId && threadInfo) {
+      const origEnt = threadInfo.byId?.get(origId);
+      const ot = cleanTopicText(origEnt?.topic || "");
+      if (ot) return ot;
+      const origRoot = threadInfo.allMsgToRoot?.get(origId);
+      const origTh = origRoot ? threadInfo.allThreads?.get(origRoot) : null;
+      const thTp = cleanTopicText(origTh?.topic || "");
+      if (thTp) return thTp;
+    }
+    return "";
+  }
+
   function computeSuperAttachedSpawns(allEntries, threadInfo, workerByNameMap, latestSpawns) {
     const byCollieKey = new Map();
     const attachedSpawnKeys = new Set();
@@ -26824,7 +26864,7 @@
       return { byCollieKey, attachedSpawnKeys };
     }
     const latestByRef = latestSpawns || latestSpawnKeyByRef(allEntries);
-    const ATTACH_MAX_GAP_MS = 60 * 1000;
+    const ATTACH_MAX_GAP_MS = 90 * 1000;
     const entryById = new Map();
     if (threadInfo?.byId) {
       for (const [k, v] of threadInfo.byId.entries()) entryById.set(k, v);
@@ -26833,6 +26873,26 @@
       const x = allEntries[i];
       if (x?.id && !entryById.has(x.id)) entryById.set(x.id, x);
     }
+    const isWorkerNameChar = (ch) => {
+      if (!ch) return false;
+      const c = ch.charCodeAt(0);
+      return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95;
+    };
+    const textMentionsWorkerName = (text, wName) => {
+      if (!text || !wName) return false;
+      const s = String(text);
+      let off = 0;
+      while (off < s.length) {
+        const idx = s.indexOf(wName, off);
+        if (idx < 0) return false;
+        const end = idx + wName.length;
+        const leftOK = idx === 0 || !isWorkerNameChar(s[idx - 1]);
+        const rightOK = end === s.length || !isWorkerNameChar(s[end]);
+        if (leftOK && rightOK) return true;
+        off = idx + 1;
+      }
+      return false;
+    };
     const spawnTopicKey = (sp, wRec) => {
       const direct = normalizeTopicKey(sp?.topic);
       if (direct) return direct;
@@ -26848,11 +26908,11 @@
       }
       return "";
     };
-    const collieTopicKey = (c, cKey) => {
-      const direct = effectiveEntryTopic(c, allEntries, entryById);
+    const entryTopicKey = (ent, entKey) => {
+      const direct = effectiveEntryTopic(ent, allEntries, entryById);
       if (direct) return direct;
-      if (cKey && threadInfo?.allMsgToRoot && threadInfo?.allThreads) {
-        const root = threadInfo.allMsgToRoot.get(cKey);
+      if (entKey && threadInfo?.allMsgToRoot && threadInfo?.allThreads) {
+        const root = threadInfo.allMsgToRoot.get(entKey);
         const th = root ? threadInfo.allThreads.get(root) : null;
         if (th?.topicKey) return th.topicKey;
       }
@@ -26889,8 +26949,9 @@
       const wOriginRoot = wOrigin && threadInfo?.allMsgToRoot ? (threadInfo.allMsgToRoot.get(wOrigin) || "") : "";
       const spTopic = spawnTopicKey(sp, wRec);
       const spThread = String(sp.thread || "").trim();
+      const hasExplicitAttr = !!(spTopic || wOrigin);
 
-      const checkCandidate = (c, dir) => {
+      const checkCandidate = (c, dir, crossInfo) => {
         if (!isEligibleCollieHost(c)) return null;
         const cThread = String(c.thread || "").trim();
         if (spThread && cThread && spThread !== cThread) return null;
@@ -26903,11 +26964,12 @@
         const sameOriginRoot = !!(wOriginRoot && cRoot && wOriginRoot === cRoot);
         const conflictOriginRoot = !!(wOriginRoot && cRoot && wOriginRoot !== cRoot);
         if (conflictOriginRoot) return null;
-        const cTopic = collieTopicKey(c, cKey);
-        if (spTopic && cTopic) {
-          if (spTopic !== cTopic) return null;
-        } else if (spTopic || cTopic) {
-          if (!sameOriginDirect && !sameOriginRoot) return null;
+        const cTopic = entryTopicKey(c, cKey);
+        if (spTopic && cTopic && spTopic !== cTopic) return null;
+        const bodyMention = !!(spRef && textMentionsWorkerName(c.text, spRef));
+        const sameTopic = !!(spTopic && cTopic && spTopic === cTopic);
+        if ((spTopic || cTopic) && !sameTopic) {
+          if (!sameOriginDirect && !sameOriginRoot && !bodyMention) return null;
         }
         if (dir < 0) {
           if (c.pick) {
@@ -26917,41 +26979,91 @@
         } else {
           if (spRef && isCollieQuotingWorkerReport(c, cKey, spRef)) return null;
         }
+        if (crossInfo?.crossed) {
+          // Never attach a bare, unmentioned spawn across other messages.
+          if (!sameOriginDirect && !sameOriginRoot && !bodyMention && !sameTopic) return null;
+          if (crossInfo.crossedUser) {
+            if (dir < 0) {
+              if (!sameOriginDirect && !bodyMention) return null;
+            } else if (crossInfo.crossedSameTopicUser) {
+              if (!sameOriginDirect && !bodyMention) return null;
+            } else {
+              const repliesCrossedUser = !!(c.re?.entry && crossInfo.crossedUserIds?.has(c.re.entry));
+              if (repliesCrossedUser && !sameOriginDirect && !bodyMention) return null;
+            }
+          }
+        }
+        const rank = (bodyMention ? 8 : 0)
+          + (sameOriginDirect ? 4 : 0)
+          + (sameOriginRoot ? 2 : 0)
+          + (!crossInfo?.crossed ? 1 : 0);
         return {
           key: cKey,
           dt: (spAt && cAt) ? Math.abs(cAt - spAt) : 0,
           hasTime: !!(spAt && cAt),
-          origHit: sameOriginDirect || sameOriginRoot,
+          origHit: sameOriginDirect || sameOriginRoot || bodyMention,
+          rank,
         };
       };
 
       const scan = (dir) => {
+        let best = null;
+        let crossed = false;
+        let crossedUser = false;
+        let crossedSameTopicUser = false;
+        let crossedUserIds = null;
         for (let j = i + dir; j >= 0 && j < allEntries.length; j += dir) {
           const ej = allEntries[j];
           if (!ej) continue;
           const ejAt = +new Date(ej.at) || 0;
           if (spAt && ejAt && Math.abs(ejAt - spAt) > ATTACH_MAX_GAP_MS) break;
-          if (ej.role === "user") break;
+          if (ej.role === "user") {
+            if (isHiddenSuperEntry(ej)) continue;
+            if (!hasExplicitAttr && !spRef) break;
+            const uTopic = entryTopicKey(ej, entryKey(ej));
+            const sameUserTopic = !!(spTopic && uTopic && spTopic === uTopic);
+            if (dir < 0 && ((wOrigin && ej.id === wOrigin) || sameUserTopic)) break;
+            crossed = true;
+            crossedUser = true;
+            if (sameUserTopic) crossedSameTopicUser = true;
+            if (ej.id) {
+              if (!crossedUserIds) crossedUserIds = new Set();
+              crossedUserIds.add(ej.id);
+            }
+            continue;
+          }
           if (ej.role === "event") {
             if (dir > 0 && spRef && isWorkerReportOrDoneFor(ej, spRef)) break;
             if (isHiddenSuperEntry(ej)) continue;
             if (ej.tone === "spawn") continue;
-            break;
+            if (!hasExplicitAttr && !spRef) break;
+            crossed = true;
+            continue;
           }
           if (ej.role === "collie") {
             if (isHiddenSuperEntry(ej)) continue;
-            return checkCandidate(ej, dir);
+            const ejKey = entryKey(ej);
+            if (dir > 0 && spRef && isCollieQuotingWorkerReport(ej, ejKey, spRef)) break;
+            const cand = checkCandidate(ej, dir, { crossed, crossedUser, crossedSameTopicUser, crossedUserIds });
+            if (cand) {
+              if (!best || cand.rank > best.rank || (cand.rank === best.rank && cand.hasTime && best.hasTime && cand.dt < best.dt)) {
+                best = cand;
+              }
+              if (!crossed || cand.rank >= 8) break;
+            }
+            if (!hasExplicitAttr && !spRef) break;
+            crossed = true;
           }
         }
-        return null;
+        return best;
       };
 
       const prevCand = scan(-1);
       const nextCand = scan(1);
       let chosen = null;
       if (prevCand && nextCand) {
-        if (prevCand.origHit !== nextCand.origHit) {
-          chosen = prevCand.origHit ? prevCand : nextCand;
+        if (prevCand.rank !== nextCand.rank) {
+          chosen = prevCand.rank > nextCand.rank ? prevCand : nextCand;
         } else if (prevCand.hasTime && nextCand.hasTime) {
           chosen = nextCand.dt <= prevCand.dt ? nextCand : prevCand;
         } else {
@@ -27073,17 +27185,22 @@
     };
   }
 
-  function buildSuperEventItem(e, eKey, at, workerByNameMap) {
+  function buildSuperEventItem(e, eKey, at, workerByNameMap, spawnCtx = null) {
     if (e.tone === "spawn") {
       const info = resolveSuperSpawnDispatchInfo(e, at, workerByNameMap);
-      const cls = `event is-dispatch state-${info.dState}`;
+      const rawPrefix = cleanTopicText(spawnCtx?.topicPrefix || "");
+      const dlTopic = (rawPrefix && normalizeTopicKey(rawPrefix) !== normalizeTopicKey(info.dlLabel)) ? rawPrefix : "";
+      const isTopicSwitch = !!spawnCtx?.topicSwitch;
+      const cls = `event is-dispatch state-${info.dState}${isTopicSwitch ? " is-topic-switch" : ""}`;
       const dlTag = info.evTagName === "a" ? `a href="${info.evHref}"${info.dlTitle ? ` title="${esc(info.dlTitle)}"` : ""}`
         : `div${info.dlTitle ? ` title="${esc(info.dlTitle)}"` : ""}`;
+      const msgSig = dlTopic ? `${info.msgSig}|tp:${dlTopic}` : info.msgSig;
+      const sig = `${info.sig}|tp:${dlTopic}|ts:${isTopicSwitch ? 1 : 0}`;
       return {
         key: eKey,
         role: "event",
-        sig: info.sig,
-        msgSig: info.msgSig,
+        sig,
+        msgSig,
         canPromoteEventInPlace: true,
         isDispatch: true,
         tagName: info.evTagName,
@@ -27091,14 +27208,16 @@
         title: info.dlTitle,
         cls,
         dlIndHtml: info.dlIndHtml,
+        dlTopic,
         dlLabel: info.dlLabel,
         dlStateText: info.dlStateText,
         dlStateCls: info.dlStateCls,
         render: () => {
           const idAttr = e.id ? ` data-id="${esc(e.id)}"` : "";
           const refAttr = e.ref ? ` data-ref="${esc(e.ref)}"` : "";
+          const topicHtml = dlTopic ? `<span class="dl-topic">${esc(dlTopic)}</span><span class="dl-sep" aria-hidden="true">·</span>` : "";
           const chev = info.evHref ? `<svg class="dl-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.75L10.25 8 6 12.25"/></svg>` : "";
-          return `<${dlTag} class="${cls}"${idAttr}${refAttr}><span class="dl-spine" aria-hidden="true">${info.dlIndHtml}</span><span class="dl-inline"><span class="dl-label">${esc(info.dlLabel)}</span><span class="dl-sep" aria-hidden="true">·</span><span class="dl-state${info.dlStateCls}">${esc(info.dlStateText)}</span>${chev}</span></${info.evTagName}>`;
+          return `<${dlTag} class="${cls}"${idAttr}${refAttr}><span class="dl-spine" aria-hidden="true">${info.dlIndHtml}</span><span class="dl-inline">${topicHtml}<span class="dl-label">${esc(info.dlLabel)}</span><span class="dl-sep" aria-hidden="true">·</span><span class="dl-state${info.dlStateCls}">${esc(info.dlStateText)}</span>${chev}</span></${info.evTagName}>`;
         },
       };
     }
@@ -27410,6 +27529,8 @@
             || (explicitTopicKey && !st.lastTalkTopicId)
             || (!curTopicId && st.lastTalkTopicId))
         );
+        const hadUnreadSepBefore = unreadSepBefore;
+        const prevRole = st.prev;
         unreadSepBefore = false;
         st.prev = e.role;
         st.prevCollieInfo = e.role === "collie"
@@ -27441,7 +27562,20 @@
           if (e.id) st.renderedVisibleKeys.add(e.id);
           st.lastEvent = e.ref || "";
           st.lastEventId = e.id || "";
-          items.push(buildSuperEventItem(e, eKey, at, workerByNameMap));
+          let spawnCtx = null;
+          if (e.tone === "spawn") {
+            const spTopicDisp = resolveSpawnTopicDisplay(e, workerByNameMap, knownThreadInfo || curThreadInfo);
+            const spTopicKey = normalizeTopicKey(spTopicDisp);
+            const spTopicId = spTopicKey ? ("t:" + spTopicKey) : "";
+            const hasPriorTalk = !!(st.lastUser || st.lastCollie);
+            if (spTopicId && hasPriorTalk && st.lastTalkTopicId !== spTopicId) {
+              spawnCtx = {
+                topicPrefix: spTopicDisp,
+                topicSwitch: prevRole === "user" && !hadUnreadSepBefore && !sepSinceTalk,
+              };
+            }
+          }
+          items.push(buildSuperEventItem(e, eKey, at, workerByNameMap, spawnCtx));
         }
       }
     }

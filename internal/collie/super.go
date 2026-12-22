@@ -1423,7 +1423,7 @@ func (sp *Super) publishEntryLocked(e *Entry, externalOrigin bool) {
 	if e.Role == "event" && isWorkerEntryRef(e.Ref) && sp.st != nil {
 		if w := sp.st.Workers[e.Ref]; w != nil {
 			e.WorkerID = w.ID
-			if tp := cleanTopic(w.Topic); tp != "" {
+			if tp := sp.workerTopicLocked(e.Ref); tp != "" {
 				e.Topic = tp
 			}
 		}
@@ -1448,17 +1448,146 @@ func (sp *Super) publishEntryLocked(e *Entry, externalOrigin bool) {
 }
 
 const (
-	maxReplyOptions     = 6
-	maxReplyOptionRunes = 240
-	maxReplyFiles       = 12
-	topicInputMaxRunes  = 40
-	sayDedupTTL         = 2 * time.Minute
-	maxSayDedup         = 512
+	maxReplyOptions           = 6
+	maxReplyOptionRunes       = 240
+	maxReplyFiles             = 12
+	topicInputMaxRunes        = 40
+	sayDedupTTL               = 2 * time.Minute
+	maxSayDedup               = 512
+	replyBackfillWorkerMaxAge = 90 * time.Second
 	// autoSourceReMaxAge bounds how old the human's latest external chat:main
 	// message may be for an unquoted Collie reply (`collie reply` without --re)
 	// to automatically inherit its quote so the UI Copy & open button resolves.
 	autoSourceReMaxAge = time.Hour
 )
+
+func isWorkerNameBoundaryBlock(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func replyMentionsWorkerName(text, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || text == "" {
+		return false
+	}
+	for off := 0; off < len(text); {
+		idx := strings.Index(text[off:], name)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(name)
+		leftOK := start == 0 || !isWorkerNameBoundaryBlock(text[start-1])
+		rightOK := end == len(text) || !isWorkerNameBoundaryBlock(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = start + 1
+	}
+	return false
+}
+
+// backfillMentionedBareWorkersLocked closes attribution gaps when the router
+// spawns a recent worker without --topic/--origin (or hits the multi-topic
+// ambiguity guard) and then explicitly names that worker in a same-turn reply.
+// Existing Topic/OriginEntry values are never overwritten and conflicting
+// topics are never bridged.
+func (sp *Super) backfillMentionedBareWorkersLocked(thread, text, replyTopic, replyOrigin string, now time.Time) bool {
+	if sp == nil || sp.st == nil || text == "" {
+		return false
+	}
+	replyTopic = cleanTopic(replyTopic)
+	replyOrigin = strings.TrimSpace(replyOrigin)
+	if replyTopic == "" && replyOrigin == "" {
+		return false
+	}
+	wantThread := normalizeThreadID(thread)
+	replyTopicKey := normalizeTopicKey(replyTopic)
+	changed := false
+	topicChanged := false
+	spawnTopicTargets := map[string]*Worker{}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Name == "" || normalizeThreadID(w.Thread) != wantThread {
+			continue
+		}
+		curTopic := cleanTopic(w.Topic)
+		curOrigin := strings.TrimSpace(w.OriginEntry)
+		if curTopic != "" && curOrigin != "" {
+			continue
+		}
+		if w.CreatedAt.IsZero() {
+			continue
+		}
+		age := now.Sub(w.CreatedAt)
+		if age < -5*time.Second || age > replyBackfillWorkerMaxAge {
+			continue
+		}
+		if curTopic != "" && replyTopicKey != "" && normalizeTopicKey(curTopic) != replyTopicKey {
+			continue
+		}
+		if curOrigin != "" && replyTopicKey != "" {
+			if orig := sp.findEntryLocked(curOrigin); orig != nil {
+				if ot := cleanTopic(orig.Topic); ot != "" && normalizeTopicKey(ot) != replyTopicKey {
+					continue
+				}
+			}
+		}
+		if !replyMentionsWorkerName(text, w.Name) {
+			continue
+		}
+		wChanged := false
+		if curTopic == "" && replyTopic != "" {
+			w.Topic = replyTopic
+			wChanged = true
+			topicChanged = true
+			spawnTopicTargets[w.Name] = w
+		}
+		if curOrigin == "" && replyOrigin != "" {
+			w.OriginEntry = replyOrigin
+			wChanged = true
+		}
+		if wChanged {
+			changed = true
+			if sp.saved != nil {
+				sp.saved.invalidateWorker(w.Name)
+			}
+		}
+	}
+	if len(spawnTopicTargets) > 0 {
+		for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+			ent := sp.st.Entries[i]
+			if ent == nil || ent.Role != "event" || ent.Tone != "spawn" {
+				continue
+			}
+			w := spawnTopicTargets[ent.Ref]
+			if w == nil || cleanTopic(ent.Topic) != "" {
+				continue
+			}
+			if w.ID != "" && ent.WorkerID != "" && ent.WorkerID != w.ID {
+				continue
+			}
+			if !ent.At.IsZero() && ent.At.Before(w.CreatedAt.Add(-5*time.Second)) {
+				continue
+			}
+			cp := *ent
+			cp.Topic = replyTopic
+			sp.st.Entries[i] = &cp
+			if sp.entryCache != nil {
+				if _, ok := sp.entryCache[ent.ID]; ok {
+					sp.entryCache[ent.ID] = &cp
+				}
+			}
+			if sp.saved != nil && ent.ID != "" {
+				delete(sp.saved.entries, ent.ID)
+			}
+			changed = true
+		}
+	}
+	if changed {
+		sp.changedLocked()
+	}
+	return topicChanged
+}
 
 func cleanOptions(raw []string) []string {
 	var out []string
@@ -1934,30 +2063,30 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 	if peerRef == "" {
 		e.Grounding = sp.resolveReplyGroundingLocked(e, thread, effReID, worker, resolvedWorker, tp, scan)
 	}
+	var backbindID string
+	if re != nil && re.Entry != "" {
+		if ref := sp.findEntryLocked(re.Entry); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
+			backbindID = ref.ID
+		}
+	}
+	if backbindID == "" {
+		for _, oid := range originChain {
+			if ref := sp.findEntryLocked(oid); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
+				backbindID = ref.ID
+				break
+			}
+		}
+	}
+	if backbindID == "" && strings.TrimSpace(reID) == "" {
+		switch {
+		case re == nil:
+			backbindID = turnOrigin
+		default:
+			backbindID = sp.replyTurnOriginLocked(thread, tp)
+		}
+	}
 	if tp != "" {
 		e.Topic = tp
-		var backbindID string
-		if re != nil && re.Entry != "" {
-			if ref := sp.findEntryLocked(re.Entry); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
-				backbindID = ref.ID
-			}
-		}
-		if backbindID == "" {
-			for _, oid := range originChain {
-				if ref := sp.findEntryLocked(oid); ref != nil && (ref.Role == "user" || ref.Role == "collie") {
-					backbindID = ref.ID
-					break
-				}
-			}
-		}
-		if backbindID == "" && strings.TrimSpace(reID) == "" {
-			switch {
-			case re == nil:
-				backbindID = turnOrigin
-			default:
-				backbindID = sp.replyTurnOriginLocked(thread, tp)
-			}
-		}
 		if backbindID != "" {
 			// When this reply itself carries --opt, defer option-card closure to
 			// supersedeDuplicatesOnWriteLocked / supersedeTopicProgressedOptionsLocked
@@ -1990,6 +2119,13 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 				}
 			}
 		}
+	}
+	if backbindID == "" && strings.TrimSpace(reID) == "" && effectiveTopic != "" && re != nil {
+		backbindID = sp.replyTurnOriginLocked(thread, effectiveTopic)
+	}
+	backfilledWorkerTopic := false
+	if peerRef == "" && normalizeThreadID(thread) == mainThread && (effectiveTopic != "" || backbindID != "") {
+		backfilledWorkerTopic = sp.backfillMentionedBareWorkersLocked(thread, text, effectiveTopic, backbindID, sp.now())
 	}
 	effectiveWorkerLabel := sp.effectiveEntryWorkerLabelLocked(e)
 	if effectiveWorkerLabel == "" && resolvedWorker != "" {
@@ -2049,7 +2185,7 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 	if strings.TrimSpace(eCopy.feishuWorkerLabel) == "" && effectiveWorkerLabel != "" {
 		eCopy.feishuWorkerLabel = effectiveWorkerLabel
 	}
-	wroteTopic := tp != "" || cleanTopic(e.Topic) != ""
+	wroteTopic := tp != "" || cleanTopic(e.Topic) != "" || backfilledWorkerTopic
 	dir := sp.dir
 	sp.mu.Unlock()
 	if wroteTopic && dir != "" {

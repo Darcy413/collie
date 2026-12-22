@@ -711,6 +711,9 @@
   min-width: 0;
   transition: background-color 140ms ease, color 140ms ease;
 }
+.event.is-dispatch.is-topic-switch {
+  margin-top: 10px;
+}
 a.event.is-dispatch:hover,
 button.event.is-dispatch:hover {
   background: color-mix(in srgb, var(--bg-2) 72%, transparent);
@@ -790,6 +793,15 @@ button.event.is-dispatch:hover {
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
+}
+.dl-topic {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(11em, 36%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-3);
+  font-weight: 400;
 }
 .dl-label {
   min-width: 0;

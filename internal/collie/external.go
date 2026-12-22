@@ -921,12 +921,14 @@ func collieSession(title string) bool {
 // Worker conversation whose first line is now the bare task body is still
 // recognised as Collie-owned and kept out of the computer's external list.
 var collieTranscriptMarkers = []string{
-	workerBriefFooterHeading, // "Local collaboration notes" (new task-first briefs)
-	`You are worker "`,       // legacy role-override briefs still on disk
-	"[collie] 1 new event",   // Router single-event envelope
-	"new events (batched)",   // Router multi-event envelope ("[collie] N new events (batched)")
-	"[collie] Follow-up",     // legacy Worker follow-up batch headers
-	"Follow-up (ref #t",      // clean Worker follow-up header
+	workerBriefFooterHeading,    // "Local collaboration notes" (new task-first briefs)
+	`You are worker "`,          // legacy role-override briefs still on disk
+	"[collie] 1 new event",      // Router single-event envelope
+	"new events (batched)",      // Router multi-event envelope ("[collie] N new events (batched)")
+	"[collie] 1 mid-turn event", // Router single mid-turn event envelope
+	"mid-turn events (batched)", // Router multi mid-turn event envelope
+	"[collie] Follow-up",        // legacy Worker follow-up batch headers
+	"Follow-up (ref #t",         // clean Worker follow-up header
 	"[collie] Session start.",
 	"Scheduled offline memory-maintenance session", // Dream offline memory session
 }

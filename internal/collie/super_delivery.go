@@ -883,16 +883,21 @@ func formatRouterMeter(m routerMeter) string {
 }
 
 func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger) string {
-	return formatDeliverPromptWithMeter(target, fresh, sessionPreamble, words, bin, list, routerMeter{})
+	return formatDeliverPromptWithMode(target, fresh, sessionPreamble, words, bin, list, routerMeter{}, false)
 }
 
 func formatDeliverPromptWithMeter(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger, meter routerMeter) string {
+	return formatDeliverPromptWithMode(target, fresh, sessionPreamble, words, bin, list, meter, false)
+}
+
+func formatDeliverPromptWithMode(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger, meter routerMeter, midTurn bool) string {
 	bin = orStr(strings.TrimSpace(bin), "collie")
 	// Worker agents receive a plain, task-first prompt: the spawn brief is
 	// the task itself followed by local collaboration notes, and later
 	// follow-ups use a light [collie] header. The Router keeps the historical
-	// "[collie] N new event(s)" batch envelope, optionally carrying a thin
-	// cold-number meter on the dynamic header line.
+	// "[collie] N new event(s)" batch envelope (or "[collie] N mid-turn event(s)"
+	// when injected mid-turn), optionally carrying a thin cold-number meter on
+	// the dynamic header line.
 	if target != routerName {
 		return formatWorkerDeliverPrompt(target, bin, list)
 	}
@@ -901,7 +906,13 @@ func formatDeliverPromptWithMeter(target string, fresh bool, sessionPreamble str
 		b.WriteString(sessionPreamble)
 		b.WriteString("\n")
 	}
-	if len(list) == 1 {
+	if midTurn && !fresh {
+		if len(list) == 1 {
+			b.WriteString("[collie] 1 mid-turn event")
+		} else {
+			fmt.Fprintf(&b, "[collie] %d mid-turn events (batched)", len(list))
+		}
+	} else if len(list) == 1 {
 		b.WriteString("[collie] 1 new event")
 	} else {
 		fmt.Fprintf(&b, "[collie] %d new events (batched)", len(list))
@@ -1362,7 +1373,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		preamble = sp.sessionStart()
 	}
 	bin := sp.binForTarget(target)
-	prompt := formatDeliverPromptWithMeter(target, fresh, preamble, words, bin, promptList, meter)
+	prompt := formatDeliverPromptWithMode(target, fresh, preamble, words, bin, promptList, meter, wasMidTurn)
 
 	routerDelivery := routerDeliveryAttempt{
 		PaneID: strings.TrimSpace(routerPane), Kind: routerKind, Session: strings.TrimSpace(routerSession),
@@ -1409,8 +1420,13 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 	if err != nil && target == routerName && errors.As(err, &he) && isAgentBlockedWorkingErr(he) {
 		if pane, stale := sp.routerStalePane(); stale && pane != "" {
 			directRouterPrompt = true
-			if err2 := sp.s.herdr.PromptPaneDirect(pctx, pane, prompt); err2 == nil {
+			directPrompt := prompt
+			if wasMidTurn {
+				directPrompt = formatDeliverPromptWithMode(target, fresh, preamble, words, bin, promptList, meter, false)
+			}
+			if err2 := sp.s.herdr.PromptPaneDirect(pctx, pane, directPrompt); err2 == nil {
 				log.Printf("deliver to %s: recovered from stale working status on %s via direct dispatch", target, pane)
+				prompt = directPrompt
 				routerPane = pane
 				wasMidTurn = false
 				freshRouterTurnBoundary = true

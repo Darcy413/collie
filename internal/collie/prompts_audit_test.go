@@ -446,7 +446,8 @@ func TestRouterDocThinRoutingPositiveGuidance(t *testing.T) {
 	}
 	doc := string(b)
 	for _, want := range []string{
-		"On human messages, reply (`collie reply`) or dispatch first",
+		"Per human topic: dispatch+`collie reply` as handled before next",
+		"[--topic \"t\"] [--origin ID]",
 		"prefer over `list`",
 		"show --screen W --source visible|recent-unwrapped --lines 80",
 		"check `show`/deliverables",
