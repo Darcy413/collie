@@ -113,6 +113,7 @@ func (s *Server) paneHasWorkDescendant(info PaneProcessInfo, kind string, descen
 	// listDescendantProcs visits parents before their children. The launcher
 	// chain and idle shells can contain jobs, so keep examining their children.
 	acpServers := map[int]string{}
+	codexHelpers := map[int]bool{}
 	ignored := map[int]bool{}
 	for _, proc := range descendants {
 		argv := args[proc.PID]
@@ -152,8 +153,10 @@ func (s *Server) paneHasWorkDescendant(info PaneProcessInfo, kind string, descen
 			continue
 		}
 		// The foreground group leader can be a shell or an npm wrapper.
-		if detectKind == "codex" && launchers[proc.PPID] && paneCodexHelper(argv) &&
-			(agents[proc.PPID] || isAgent(PaneProcess{Argv: args[proc.PPID]})) {
+		if detectKind == "codex" &&
+			((launchers[proc.PPID] && (agents[proc.PPID] || isAgent(PaneProcess{Argv: args[proc.PPID]}))) || codexHelpers[proc.PPID]) &&
+			paneCodexHelper(argv) {
+			codexHelpers[proc.PID] = true
 			continue
 		}
 		if shellNamesSet[paneCommandName(argv[0])] && (hasChild[proc.PID] || !paneShellRunsCommand(argv[1:])) {
@@ -219,24 +222,43 @@ func paneACPServerChild(argv []string, provider string, parentArgv []string) boo
 	return false
 }
 
-// Codex keeps the stdio Code Mode Host alive between turns. Its children
-// can run jobs, so skip only the host itself.
+// Codex keeps its stdio Code Mode Host and app-server daemon alive between
+// turns. Their children can still run jobs, so skip only the helper processes.
 func paneCodexHelper(argv []string) bool {
-	if len(argv) == 0 || paneCommandName(argv[0]) != "codex-code-mode-host" {
+	norm := normalizePaneArgv(argv)
+	if len(norm) == 0 {
 		return false
 	}
-	var endpoint string
-	switch {
-	case len(argv) == 1:
-		return true
-	case len(argv) == 2 && strings.HasPrefix(argv[1], "--listen="):
-		endpoint = strings.TrimPrefix(argv[1], "--listen=")
-	case len(argv) == 3 && argv[1] == "--listen":
-		endpoint = argv[2]
-	default:
-		return false
+	if paneCommandName(norm[0]) == "codex-code-mode-host" {
+		var endpoint string
+		switch {
+		case len(norm) == 1:
+			return true
+		case len(norm) == 2 && strings.HasPrefix(norm[1], "--listen="):
+			endpoint = strings.TrimPrefix(norm[1], "--listen=")
+		case len(norm) == 3 && norm[1] == "--listen":
+			endpoint = norm[2]
+		default:
+			return false
+		}
+		return endpoint == "grpc+stdio://" || endpoint == "stdio://" || endpoint == "stdio"
 	}
-	return endpoint == "grpc+stdio://" || endpoint == "stdio://" || endpoint == "stdio"
+	if len(norm) >= 2 && matchesNativeAgentProcess("codex", PaneProcess{Argv: norm}) {
+		subIdx := 1
+		if first := paneCommandName(norm[0]); first == "node" || first == "nodejs" || first == "bun" || isVersionedCommand(first, "node") {
+			script := nodeScriptArg(norm[1:])
+			for i := 1; i < len(norm); i++ {
+				if norm[i] == script {
+					subIdx = i + 1
+					break
+				}
+			}
+		}
+		if subIdx < len(norm) && strings.EqualFold(norm[subIdx], "app-server") {
+			return true
+		}
+	}
+	return false
 }
 
 func paneCommandName(arg string) string {
