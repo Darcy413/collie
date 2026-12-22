@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -34,6 +35,26 @@ const (
 	// defaultRotatePct is the default context-usage percentage that triggers
 	// automatic handover when Settings.RotatePct is unset (0).
 	defaultRotatePct = 75
+
+	// defaultRotateMaxTokens is the default anti-rot / tail-latency soft
+	// ceiling on automatic router handover (272K tokens, aligned with Codex's
+	// standard 272K context budget). It keeps large-window models (512K / 1M)
+	// out of severe tail-latency / 600K+ context-rot zones while leaving smaller
+	// windows (e.g. 200K * 75% = 150K) unchanged.
+	// Override via Settings.RotateMaxTokens (0 = default, -1 = disable, >0 = custom)
+	// or env COLLIE_ROTATE_MAX_TOKENS ("0"/"-1"/"off" = disable, >0 = custom).
+	defaultRotateMaxTokens = 272000
+	rotateMaxTokensEnv     = "COLLIE_ROTATE_MAX_TOKENS"
+
+	// Auto-compact safety margin constants. Vendor/CLI auto-compaction fires
+	// in-turn well before 100% of AutoCompactWindow (observed at 91-94% on
+	// Claude Code), so Collie keeps at least 18% and >=50K tokens (~one full
+	// multi-tool turn) of headroom below AutoCompactWindow, clamping small
+	// windows (<167K) to a monotonic 70% proportional floor so the ceiling
+	// never turns negative or tiny.
+	autoCompactSafePct       = 82
+	autoCompactSafeMargin    = 50000
+	autoCompactSmallFloorPct = 70
 
 	// defaultFallbackContextWindow is the conservative context window assumed
 	// when a transcript or engine omits its window size (matching context.go
@@ -133,11 +154,66 @@ func effectiveIdleColdCacheMinTokens(floorMin, baselineTokens int) int {
 	return eff
 }
 
+// safeAutoCompactTokens returns a safe handover ceiling below a model/CLI's
+// declared AutoCompactWindow so Collie hands over cleanly before in-turn
+// vendor auto-compaction can preempt a turn:
+//
+//	safe = max(ceil(AutoCompactWindow * 70%), min(ceil(AutoCompactWindow * 82%), AutoCompactWindow - 50K))
+func safeAutoCompactTokens(autoCompactWindow int) int {
+	if autoCompactWindow <= 0 {
+		return 0
+	}
+	byPct := int((int64(autoCompactWindow)*autoCompactSafePct + 99) / 100)
+	byMargin := autoCompactWindow - autoCompactSafeMargin
+	safe := byPct
+	if byMargin < safe {
+		safe = byMargin
+	}
+	floor := int((int64(autoCompactWindow)*autoCompactSmallFloorPct + 99) / 100)
+	if safe < floor {
+		safe = floor
+	}
+	return safe
+}
+
+func envRotateMaxTokens() int {
+	raw, ok := os.LookupEnv(rotateMaxTokensEnv)
+	if !ok {
+		return defaultRotateMaxTokens
+	}
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return defaultRotateMaxTokens
+	}
+	switch s {
+	case "0", "-1", "off", "none", "false", "disabled", "unlimited":
+		return 0
+	}
+	if n := parseContextWindowInt(s); n > 0 {
+		return n
+	}
+	return defaultRotateMaxTokens
+}
+
+func resolveRotateMaxTokens(configured int) int {
+	if configured < 0 {
+		return 0
+	}
+	if validContextWindowTokens(configured) {
+		return configured
+	}
+	return envRotateMaxTokens()
+}
+
 // effectiveIdleRotateFloorTokens returns the dynamic context-size floor for
 // >= 3h long-absence lightweight rotation, scaled to 80% of the active
 // handover threshold (effectiveRouterRotateTokens), or 0 when disabled.
 func effectiveIdleRotateFloorTokens(u ctxUsage, rotatePct int) int {
-	capTokens := effectiveRouterRotateTokens(u, rotatePct)
+	return effectiveIdleRotateFloorTokensWithCap(u, rotatePct, envRotateMaxTokens())
+}
+
+func effectiveIdleRotateFloorTokensWithCap(u ctxUsage, rotatePct, maxTokens int) int {
+	capTokens := effectiveRouterRotateTokensWithCap(u, rotatePct, maxTokens)
 	if capTokens <= 0 {
 		return 0
 	}
@@ -155,7 +231,11 @@ func effectiveIdleRotateFloorTokens(u ctxUsage, rotatePct int) int {
 // If a plugin manifest, engine override, transcript, or Claude env explicitly
 // declares a cache TTL longer than 3h, that longer TTL is preserved.
 func idleColdCachePolicyForSession(kind string, u ctxUsage, rotatePct int, claudeCfg claudeSettings, declaredTTL time.Duration) idleColdCachePolicy {
-	minTokens := effectiveIdleRotateFloorTokens(u, rotatePct)
+	return idleColdCachePolicyForSessionWithCap(kind, u, rotatePct, envRotateMaxTokens(), claudeCfg, declaredTTL)
+}
+
+func idleColdCachePolicyForSessionWithCap(kind string, u ctxUsage, rotatePct, maxTokens int, claudeCfg claudeSettings, declaredTTL time.Duration) idleColdCachePolicy {
+	minTokens := effectiveIdleRotateFloorTokensWithCap(u, rotatePct, maxTokens)
 	if declaredTTL > 0 {
 		return idleColdCachePolicy{
 			ttl:       clampIdleRotateTTL(declaredTTL),
@@ -179,35 +259,50 @@ func idleColdCachePolicyForSession(kind string, u ctxUsage, rotatePct int, claud
 }
 
 // effectiveRouterRotateTokens returns the exact minimum u.Used token count at
-// which automatic handover triggers, scaled dynamically to the model's context
-// window × rotatePct% and bounded by any lower AutoCompactWindow, or 0 when
-// automatic rotation is disabled (rotatePct <= 0). When u.Window is unknown
-// (<= 0), it honors AutoCompactWindow if set or falls back to
-// defaultFallbackContextWindow (200K) × rotatePct%.
+// which automatic handover triggers, scaled to the model's context window ×
+// rotatePct%, bounded by safe headroom below any AutoCompactWindow, and
+// capped by the active anti-rot soft ceiling (default 272K, overridable via
+// COLLIE_ROTATE_MAX_TOKENS or Settings.RotateMaxTokens), or 0 when automatic
+// rotation is disabled (rotatePct <= 0).
 func effectiveRouterRotateTokens(u ctxUsage, rotatePct int) int {
+	return effectiveRouterRotateTokensWithCap(u, rotatePct, envRotateMaxTokens())
+}
+
+func effectiveRouterRotateTokensWithCap(u ctxUsage, rotatePct, maxTokens int) int {
 	if rotatePct <= 0 {
 		return 0
 	}
+	var capTokens int
 	if u.Window > 0 {
 		// Smallest integer used such that used*100/u.Window >= rotatePct,
 		// matching ctxUsage.Pct() integer-division semantics.
-		capTokens := int((int64(u.Window)*int64(rotatePct) + 99) / 100)
-		if u.AutoCompactWindow > 0 && u.AutoCompactWindow < capTokens {
-			capTokens = u.AutoCompactWindow
-		}
-		return capTokens
+		capTokens = int((int64(u.Window)*int64(rotatePct) + 99) / 100)
+	} else if u.AutoCompactWindow > 0 {
+		capTokens = safeAutoCompactTokens(u.AutoCompactWindow)
+	} else {
+		capTokens = int((int64(defaultFallbackContextWindow)*int64(rotatePct) + 99) / 100)
 	}
 	if u.AutoCompactWindow > 0 {
-		return u.AutoCompactWindow
+		if safeCompact := safeAutoCompactTokens(u.AutoCompactWindow); safeCompact > 0 && safeCompact < capTokens {
+			capTokens = safeCompact
+		}
 	}
-	return int((int64(defaultFallbackContextWindow)*int64(rotatePct) + 99) / 100)
+	if maxTokens > 0 && capTokens > maxTokens {
+		capTokens = maxTokens
+	}
+	return capTokens
 }
 
 // shouldRotateForSize reports whether a router context usage warrants automatic
-// handover under min(Window * rotatePct%, autoCompactWindow) (or safe unknown-
-// window fallback). rotatePct <= 0 disables automatic rotation completely.
+// handover under min(Window * rotatePct%, safeAutoCompactTokens(AutoCompactWindow),
+// maxTokens) (or safe unknown-window fallback). rotatePct <= 0 disables
+// automatic rotation completely.
 func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
-	capTokens := effectiveRouterRotateTokens(u, rotatePct)
+	return shouldRotateForSizeWithCap(u, rotatePct, envRotateMaxTokens())
+}
+
+func shouldRotateForSizeWithCap(u ctxUsage, rotatePct, maxTokens int) (bool, string) {
+	capTokens := effectiveRouterRotateTokensWithCap(u, rotatePct, maxTokens)
 	if capTokens <= 0 || u.Used <= 0 || u.Used < capTokens {
 		return false, ""
 	}
@@ -228,10 +323,14 @@ func shouldRotateIdleColdCache(kind string, u ctxUsage, rotatePct int, idleDur t
 // has crossed the long-absence idle threshold (>= 3h) and holds a heavy context
 // (>= dynamic policy floor and grown substantially beyond its startup baseline).
 func shouldRotateIdleColdCacheWithBaseline(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration, baselineTokens int) bool {
+	return shouldRotateIdleColdCacheWithCap(kind, u, rotatePct, envRotateMaxTokens(), idleDur, claudeCfg, declaredTTL, baselineTokens)
+}
+
+func shouldRotateIdleColdCacheWithCap(kind string, u ctxUsage, rotatePct, maxTokens int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration, baselineTokens int) bool {
 	if rotatePct <= 0 {
 		return false
 	}
-	p := idleColdCachePolicyForSession(kind, u, rotatePct, claudeCfg, declaredTTL)
+	p := idleColdCachePolicyForSessionWithCap(kind, u, rotatePct, maxTokens, claudeCfg, declaredTTL)
 	if p.minTokens <= 0 {
 		return false
 	}
@@ -487,6 +586,17 @@ func (sp *Super) rotateAtLocked() int {
 	}
 }
 
+// rotateMaxTokensLocked returns the effective anti-rot soft token ceiling for
+// automatic handover (0 = disabled). Explicit Settings.RotateMaxTokens takes
+// precedence (>0 sets a custom ceiling, <0 disables); 0 falls back to
+// COLLIE_ROTATE_MAX_TOKENS or defaultRotateMaxTokens (272K).
+func (sp *Super) rotateMaxTokensLocked() int {
+	if sp == nil || sp.st == nil {
+		return envRotateMaxTokens()
+	}
+	return resolveRotateMaxTokens(sp.st.Settings.RotateMaxTokens)
+}
+
 // claudeWindow returns the effective context window for native Claude Code
 // sessions. Its logs omit the window size: explicit --settings / settings.json
 // env (CLAUDE_CODE_MAX_CONTEXT_TOKENS, falling back to CLAUDE_CODE_AUTO_COMPACT_WINDOW)
@@ -566,6 +676,7 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 		return
 	}
 	at := sp.rotateAtLocked()
+	maxTokens := sp.rotateMaxTokensLocked()
 	paused := sp.st.Settings.Paused
 	hubUpdating := sp.isHubUpdatingLocked()
 	launched, asked := sp.routerLaunchAt, sp.routerAskedAt
@@ -661,7 +772,7 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	// (worker/timer/system) remain safely queued in SQLite and are delivered
 	// once the new router comes up, preventing continuous background traffic
 	// from starving automatic handover.
-	rotate, reason := shouldRotateForSize(u, at)
+	rotate, reason := shouldRotateForSizeWithCap(u, at, maxTokens)
 	if !rotate || paused || hubUpdating || !idle || !asked.IsZero() || nudgeInFlight || (!launched.IsZero() && now.Sub(launched) < 5*time.Minute) || sess == "" {
 		return
 	}
@@ -735,7 +846,7 @@ func (sp *Super) shouldDeferBackgroundForHandover(now time.Time) bool {
 	if !sp.routerLaunchAt.IsZero() && now.Sub(sp.routerLaunchAt) < 5*time.Minute {
 		return false
 	}
-	ok, _ := shouldRotateForSize(sp.routerUsage, sp.rotateAtLocked())
+	ok, _ := shouldRotateForSizeWithCap(sp.routerUsage, sp.rotateAtLocked(), sp.rotateMaxTokensLocked())
 	return ok
 }
 
@@ -894,6 +1005,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	sp.mu.Lock()
 	routerKind := sp.st.Settings.RouterKind
 	at := sp.rotateAtLocked()
+	maxTokens := sp.rotateMaxTokensLocked()
 	if at <= 0 || sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handover != nil || sp.dream != nil ||
 		sp.routerLaunching || sp.routerRetrying || !sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 || sp.routerNudgeInFlight != nil {
 		sp.mu.Unlock()
@@ -931,14 +1043,14 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 		claudeCfg = sp.s.readClaudeSettings()
 	}
 	endedSess := sess != "" && sp.isEndedRouterSession(kind, sess)
-	policy := idleColdCachePolicyForSession(kind, u, at, claudeCfg, declaredTTL)
+	policy := idleColdCachePolicyForSessionWithCap(kind, u, at, maxTokens, claudeCfg, declaredTTL)
 	sp.mu.Lock()
 	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
 	baseline := sp.routerBaselineTokens
 	effectiveMin := effectiveIdleColdCacheMinTokens(policy.minTokens, baseline)
 	sp.routerUsage = u
 	if (!launched.IsZero() && now.Sub(launched) < policy.ttl) ||
-		!shouldRotateIdleColdCacheWithBaseline(kind, u, at, idleDur, claudeCfg, declaredTTL, baseline) ||
+		!shouldRotateIdleColdCacheWithCap(kind, u, at, maxTokens, idleDur, claudeCfg, declaredTTL, baseline) ||
 		sp.hasRecentHumanInteractionLocked(now, routerIdleActiveHumanProtectWindow) ||
 		sp.hasUnresolvedPendingApprovalLocked(now) ||
 		sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
@@ -1025,7 +1137,11 @@ func (sp *Super) routerContextUsageWithMetaSpec(a liveAgent, win contextWindowSp
 			trPath = path
 			trFormat = format
 			u = contextUsage(path, format, win.effectiveWindow())
-			if ac := win.effectiveAutoCompact(); ac > 0 && (u.Window <= 0 || ac < u.Window) {
+			ac := win.effectiveAutoCompact()
+			if ac <= 0 && validContextWindowTokens(win.AutoCompactWindow) && (u.Window <= 0 || win.AutoCompactWindow <= u.Window) {
+				ac = win.AutoCompactWindow
+			}
+			if ac > 0 && (u.Window <= 0 || ac <= u.Window) {
 				u.AutoCompactWindow = ac
 			}
 			if sess == "" {
@@ -1047,10 +1163,16 @@ func (sp *Super) routerContextUsageWithMetaSpec(a liveAgent, win contextWindowSp
 
 // handoverPrompt is the memory-flush instruction delivered to the router.
 func (sp *Super) handoverPrompt(u ctxUsage) string {
+	maxTokens := envRotateMaxTokens()
+	if sp != nil {
+		sp.mu.Lock()
+		maxTokens = sp.rotateMaxTokensLocked()
+		sp.mu.Unlock()
+	}
 	sizeDesc := fmt.Sprintf("%d%% full", u.Pct())
 	if u.Window <= 0 && u.Used > 0 {
 		sizeDesc = fmt.Sprintf("about %dK tokens", (u.Used+500)/1000)
-	} else if u.AutoCompactWindow > 0 && u.Used >= u.AutoCompactWindow {
+	} else if u.Used > 0 && ((maxTokens > 0 && u.Used >= maxTokens) || (u.AutoCompactWindow > 0 && u.Used >= safeAutoCompactTokens(u.AutoCompactWindow))) {
 		sizeDesc = fmt.Sprintf("%d%% full (about %dK tokens)", u.Pct(), (u.Used+500)/1000)
 	}
 	memRef := "memory/"

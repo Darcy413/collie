@@ -788,7 +788,7 @@ func (sp *Super) snapshotRouterMeterLocked(fresh bool) routerMeter {
 	if !fresh {
 		m.Usage = sp.routerUsage
 		if m.Usage.Used > 0 && sp.st != nil {
-			m.RotateCap = effectiveRouterRotateTokens(m.Usage, sp.rotateAtLocked())
+			m.RotateCap = effectiveRouterRotateTokensWithCap(m.Usage, sp.rotateAtLocked(), sp.rotateMaxTokensLocked())
 		}
 	}
 	if sp.st != nil {

@@ -950,6 +950,10 @@ type Settings struct {
 	// Collie starts itself in a fresh session (memory.md carries over) once its
 	// context is this full: 0 means the default (75), -1 never.
 	RotatePct int `json:"rotate_pct,omitempty"`
+	// Optional anti-rot / tail-latency soft token cap on automatic router
+	// handover: 0 means default (272000, or COLLIE_ROTATE_MAX_TOKENS if set),
+	// -1 disables the soft cap, >0 sets an explicit token ceiling.
+	RotateMaxTokens int `json:"rotate_max_tokens,omitempty"`
 	// When Collie dreams (reviews recent sessions and tidies its memory):
 	// "HH:MM" each night, "" for 04:00, "off" never.
 	DreamAt string `json:"dream_at,omitempty"`
