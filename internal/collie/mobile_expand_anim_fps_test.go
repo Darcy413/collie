@@ -141,11 +141,19 @@ let reflowReads = [];
 let trackReflow = false;
 function makeEl(id = "", tagName = "DIV") {
   const listeners = new Map(), attrs = new Map(), styles = new Map();
-  let _html = "", _text = "";
+  let _html = "", _text = "", _scrollH = 720;
   const el = {
     id, tagName, localName: tagName.toLowerCase(), nodeType: 1,
     hidden: false, inert: false, disabled: false, value: "", tabIndex: 0,
-    scrollTop: 0, scrollLeft: 0, clientWidth: 390, clientHeight: 720, scrollWidth: 390, scrollHeight: 720,
+    scrollTop: 0, scrollLeft: 0, clientWidth: 390, clientHeight: 720, scrollWidth: 390,
+    get scrollHeight() {
+      if (id === "td-body") {
+        const rows = (getEl("#td-list").innerHTML.match(/class="td-node\b/g) || []).length;
+        return rows > 0 ? Math.max(_scrollH, 40 + rows * 140) : _scrollH;
+      }
+      return _scrollH;
+    },
+    set scrollHeight(v) { _scrollH = Number(v) || 0; },
     dataset: {}, children: [], parentElement: null,
     classList: makeClassList(),
     style: {
