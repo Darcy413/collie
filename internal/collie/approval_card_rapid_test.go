@@ -327,6 +327,21 @@ func (sm *approvalCardSM) oracleMarkSuperseded(old *oracleCard, newerID string) 
 	return true
 }
 
+func oracleApprovalScopesConflict(old, newCard *oracleCard) bool {
+	if old == nil || newCard == nil {
+		return false
+	}
+	oldAction, oldTarget := strings.TrimSpace(old.action), strings.TrimSpace(old.target)
+	newAction, newTarget := strings.TrimSpace(newCard.action), strings.TrimSpace(newCard.target)
+	if oldAction == "" && oldTarget == "" && newAction == "" && newTarget == "" {
+		return false
+	}
+	if oldAction == "" || oldTarget == "" || newAction == "" || newTarget == "" {
+		return true
+	}
+	return oldAction != newAction || oldTarget != newTarget
+}
+
 // oracleApplyWriteHooks mirrors postReplyWithGroundingAndSupersedes hooks:
 // 1. supersedeExplicitOnWriteLocked
 // 2. supersedeDuplicatesOnWriteLocked (within dupOptScanEntries = 20 same-thread entries)
@@ -359,6 +374,9 @@ func (sm *approvalCardSM) oracleApplyWriteHooks(newCard *oracleCard, supersedes 
 				continue
 			}
 			if old.topic != newCard.topic {
+				continue
+			}
+			if oracleApprovalScopesConflict(old, newCard) {
 				continue
 			}
 			if optionSetsDuplicate(old.options, newCard.options) {
@@ -396,6 +414,9 @@ func (sm *approvalCardSM) oracleSweepExactPeersOnPick(target *oracleCard) {
 			return
 		}
 		if old.topic != target.topic {
+			return
+		}
+		if oracleApprovalScopesConflict(old, target) {
 			return
 		}
 		if sameOptionSet(old.options, target.options) {
