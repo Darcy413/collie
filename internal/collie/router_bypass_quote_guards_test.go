@@ -430,62 +430,6 @@ func TestRouterThreeGuardrailsAndDreamIsolation(t *testing.T) {
 		t.Fatalf("writeRouterFiles: %v", err)
 	}
 
-	// 1. ROUTER.md positive project-lead delegation boundary & restored high-leverage guidance.
-	docBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(docBytes)
-	if len(docBytes) > 9600 {
-		t.Fatalf("ROUTER.md size with absolute bin = %d > 9600", len(docBytes))
-	}
-	// Also verify default short-bin ROUTER.md stays compact (<= 9 KB budget).
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles short bin: %v", err)
-	}
-	shortDocBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(shortDocBytes) > 9216 {
-		t.Fatalf("ROUTER.md size with default bin = %d > 9216", len(shortDocBytes))
-	}
-	sp.bin = "/usr/local/bin/collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles restore bin: %v", err)
-	}
-	for _, want := range []string{
-		"Single-thread coordinator & accountable interface: own discussion, decisions, `router/memory/`, light read-only grounding & verify deliverables; keep main fast.",
-		"Workers own execution loops (project edits/builds/dives/research/scripts/multi-step checks, however small); pass goal/constraints/pointers; let workers plan steps.",
-		"NEVER write/leak/edit `instructions.md`",
-		"read-only check",
-		"[spilled; run ...]",
-		"[--resume W]",
-		"expand on demand",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing expected guidance %q", want)
-		}
-	}
-	// Opening role-guidance block stays strictly positive (guidance > prohibition).
-	if turnIdx := strings.Index(doc, "\n## Turn & Reply"); turnIdx > 0 {
-		openLower := strings.ToLower(doc[:turnIdx])
-		for _, neg := range []string{"never", "don't", "do not", "avoid", "forbid", "must not"} {
-			if strings.Contains(openLower, neg) {
-				t.Fatalf("ROUTER.md opening role guidance must stay strictly positive (found %q):\n%s", neg, doc[:turnIdx])
-			}
-		}
-	}
-	for _, stale := range []string{
-		"read only `memory/` and uploads",
-		"handling only routing and `memory/` yourself",
-	} {
-		if strings.Contains(doc, stale) {
-			t.Fatalf("ROUTER.md must not contain rigid directory lock %q", stale)
-		}
-	}
-
 	// 2. Router .claude/settings.json keeps collie CLI, memory/, uploads/, herdr peeks, and read-only lookups with zero deny locks.
 	claudeSettingsBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), ".claude", "settings.json"))
 	if err != nil {

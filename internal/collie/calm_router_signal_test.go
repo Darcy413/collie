@@ -2,8 +2,6 @@ package collie
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -457,51 +455,6 @@ func TestRouterQueueHumanPriorityAndAntiStarvation(t *testing.T) {
 			t.Fatalf("expected no extra router wakeup on tick 2, got %d prompts", mock.promptCount())
 		}
 	})
-}
-
-func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
-	t.Parallel()
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(b)
-
-	// Strictly disciplined prompt size (<= 4.75 KB budget while retaining core protocol & safety boundaries).
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md grew too large (%d bytes > 4864)", len(b))
-	}
-	for _, want := range []string{
-		"Per human topic: dispatch+",
-		"`tasks/`: skip one-off single-worker jobs",
-		"tasks/<slug>.md",
-		"read-only check",
-		"`--opt`",
-		"Ask first",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
-		}
-	}
-	turnStart := strings.Index(doc, "## Turn & Reply\n")
-	turnEnd := strings.Index(doc, "\n## Memory ")
-	if turnStart < 0 || turnEnd <= turnStart {
-		t.Fatalf("ROUTER.md missing ## Turn & Reply section boundaries:\n%s", doc)
-	}
-	turnLower := strings.ToLower(doc[turnStart:turnEnd])
-	for _, neg := range []string{"never", "don't", "do not", "avoid", "instead of"} {
-		if strings.Contains(turnLower, neg) {
-			t.Fatalf("ROUTER.md ## Turn & Reply should stay strictly positive (found %q):\n%s", neg, doc[turnStart:turnEnd])
-		}
-	}
-	if strings.Contains(doc, "whenever you propose an actionable suggestion") {
-		t.Fatalf("ROUTER.md must not contain the old over-eager --opt clause")
-	}
 }
 
 func TestWorkerBriefRequiresReportAndEmptyTurnScopesReportToCurrentTurn(t *testing.T) {

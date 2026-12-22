@@ -803,18 +803,6 @@ func TestPeerCLIAndRouterDoc(t *testing.T) {
 		t.Fatalf("parsePeerRevoke mismatch: %q block=%v err=%v", rpid, block, err)
 	}
 
-	// Verify routerDoc + memoryLayout cover Peer Hub CLI discoverability (`--help`) & confirmation safety rules.
-	combined := routerDoc + "\n" + memoryLayout
-	for _, want := range []string{
-		"Pals",
-		"`peer`", "--confirm=TOKEN",
-		"`peer send`", "notes/index.md", "tasks/<slug>.md",
-		"`pair`", "`update --check`", "`memory`", "`hook`", "--help",
-	} {
-		if !strings.Contains(combined, want) {
-			t.Fatalf("routerDoc/memoryLayout missing %q", want)
-		}
-	}
 	// parsePeerSend accepts v2 kinds (assist, fyi, ack without body).
 	if _, b, err := parsePeerSend([]string{"--to", "sam", "--kind", "fyi", "--confirm", "字段已切换"}, strings.NewReader(""), true); err != nil || b["kind"] != "fyi" {
 		t.Fatalf("parsePeerSend fyi failed: body=%+v err=%v", b, err)

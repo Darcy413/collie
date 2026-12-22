@@ -556,10 +556,12 @@ func TestSuperAnswerEscBypassesScreenAsksAndCodexHooksAutoContinue(t *testing.T)
 		mock.mu.Unlock()
 	})
 
-	t.Run("ROUTER.md includes Codex hooks Review guardrail", func(t *testing.T) {
+	t.Run("workerTriggerBlocked runtime header injects Codex hooks Review guardrail on demand", func(t *testing.T) {
 		t.Parallel()
-		if !strings.Contains(routerDoc, "NEVER `Review hooks`") || !strings.Contains(routerDoc, "Continue without trusting") {
-			t.Fatalf("ROUTER.md missing Codex hooks guardrail")
+		hooksScreen := "Hooks need review\n 1 hook is new or changed.\n› 1. Review hooks\n  2. Continue without trusting"
+		got := formatWorkerBlockedTriggerText("wk-codex", "bypass: silent for 15s before surfacing", "collie", hooksScreen, "", false, hooksScreen)
+		if !strings.Contains(got, `never select "Review hooks"`) || !strings.Contains(got, "Continue without trusting") {
+			t.Fatalf("workerTriggerBlocked missing Codex hooks guardrail:\n%s", got)
 		}
 	})
 }

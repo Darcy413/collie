@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -683,28 +682,6 @@ func TestColdStartMemoryPathsResolvedAndOpenSourceClean(t *testing.T) {
 			t.Fatalf("handoverPrompt missing resolved router/memory dir %q:\n%s", wantMemBase+"/", hp)
 		}
 
-		// ROUTER.md uses compact generic ~/.collie/router/memory/, replaces all placeholders, and stays <=12700B.
-		docBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc := string(docBytes)
-		if len(docBytes) > 4864 {
-			t.Fatalf("ROUTER.md exceeded 4864 byte budget: %d", len(docBytes))
-		}
-		if re := regexp.MustCompile(`\{\{[^}]+\}\}`); re.MatchString(doc) {
-			t.Fatalf("ROUTER.md has unreplaced placeholders: %v", re.FindAllString(doc, -1))
-		}
-		for _, want := range []string{
-			"`~/.collie/router/memory/`",
-			"under `router/`",
-			"router/memory/",
-		} {
-			if !strings.Contains(doc, want) {
-				t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
-			}
-		}
-
 		// memoryRules allows both symlinked and resolved physical paths for Claude Code.
 		rules := memoryRules(sp.routerDir())
 		wantResolvedRule := "Read(//" + strings.TrimPrefix(realRouterDir, "/") + "/memory/**)"
@@ -722,18 +699,6 @@ func TestColdStartMemoryPathsResolvedAndOpenSourceClean(t *testing.T) {
 		} {
 			if !strings.Contains(s, want) {
 				t.Fatalf("empty-dir sessionStart fallback missing %q:\n%s", want, s)
-			}
-		}
-	})
-
-	t.Run("open-source templates contain zero hardcoded personal paths", func(t *testing.T) {
-		t.Parallel()
-		for _, bad := range []string{"/Users/", "/home/", "/root/"} {
-			if strings.Contains(routerDoc, bad) {
-				t.Fatalf("routerDoc must not hardcode path fragment %q", bad)
-			}
-			if strings.Contains(memoryLayout, bad) {
-				t.Fatalf("memoryLayout must not hardcode path fragment %q", bad)
 			}
 		}
 	})

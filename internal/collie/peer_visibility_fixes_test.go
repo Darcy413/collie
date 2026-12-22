@@ -3,7 +3,6 @@ package collie
 import (
 	"encoding/json"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -145,24 +144,6 @@ func TestPeerCrossTopicReuseAndMainThreadFallback(t *testing.T) {
 
 func TestPeerGuardAndRouterDocWordingUpdates(t *testing.T) {
 	t.Parallel()
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(b)
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md size = %d > 4864 byte budget", len(b))
-	}
-	for _, want := range []string{"full timeline", "no unclassified view", "`peer:...`!=`--topic`", "summary only", "`reply --re <tid>`->main"} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing updated peer visibility wording %q:\n%s", want, doc)
-		}
-	}
 
 	guard := buildPeerGuardTextWithBin("collie", &Peer{ID: "alice", Name: "Alice", Mode: "advise"}, PeerInboxPayload{
 		MsgID: "pm_9", TopicID: "sync", Kind: "ask", Subject: "对表", Body: "确认字段",

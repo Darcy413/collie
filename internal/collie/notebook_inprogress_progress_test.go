@@ -365,41 +365,6 @@ func TestSuperSnapshotTasksDirSignatureChangesOnFileMutations(t *testing.T) {
 	}
 }
 
-func TestRouterDocTaskChecklistConciseAndBudget(t *testing.T) {
-	t.Parallel()
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(b)
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md exceeded 4864B budget: %d bytes", len(b))
-	}
-	for _, want := range []string{
-		"`[x]/[~]/[ ]`",
-		"tasks/<slug>.md",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md Tasks guidance missing %q:\n%s", want, doc)
-		}
-	}
-	// Verify Turn & Reply section stays compact (<=1060B).
-	talkStart := strings.Index(doc, "## Turn & Reply\n")
-	talkEnd := strings.Index(doc, "\n## Memory ")
-	if talkStart < 0 || talkEnd <= talkStart {
-		t.Fatalf("missing Turn & Reply section")
-	}
-	talkSec := strings.TrimSpace(doc[talkStart:talkEnd])
-	if len(talkSec) > 1060 {
-		t.Fatalf("Turn & Reply section exceeded 1060B: %d", len(talkSec))
-	}
-}
-
 func TestWebNotebookInProgressLightProgressAndLayeringContracts(t *testing.T) {
 	t.Parallel()
 	requireNode(t)

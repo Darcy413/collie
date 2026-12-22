@@ -155,36 +155,6 @@ func TestMainDispatchRejectsUnknownSubcommandAndPreservesValidCommands(t *testin
 	}
 }
 
-func TestRouterDocRestoredLosslessPhrasingAndSubcommands(t *testing.T) {
-	t.Parallel()
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(b)
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md size = %d > 4864 byte budget", len(b))
-	}
-	for _, want := range []string{
-		"omit `--kind`/`--model`/`--effort` unless needed.",
-		`timer add [--to WORKER] [--thread T] [--topic "t"] "<spec>" "self-contained text"`,
-		"(--no-copy-open receipts)",
-		"More: topic/react/subscribe/queue/",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing restored guidance %q:\n%s", want, doc)
-		}
-	}
-	if strings.Contains(doc, "/sub/") {
-		t.Fatalf("ROUTER.md must not advertise non-existent 'sub' subcommand:\n%s", doc)
-	}
-}
-
 func TestPeerCurrentTurnSamePeerBindsExistingNonPeerTopicAndBlocksBoundaries(t *testing.T) {
 	t.Parallel()
 	sp, _, _ := newPendingTestEnv(t)

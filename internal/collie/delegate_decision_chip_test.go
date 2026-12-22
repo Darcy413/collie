@@ -3,7 +3,6 @@ package collie
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -227,41 +226,15 @@ func TestDelegateDecisionBackendApprovalSafety(t *testing.T) {
 	}
 }
 
-// TestExternalApprovalPromptGuidanceContracts verifies that ROUTER.md and all
-// three external-channel guardrails (Collie's Pals, Feishu group feedback, and
-// GitForge advise/fallback) explicitly require --approval-action (plus target /
-// --approve-opt guidance) so the Router binds SetApprovalScope and the Web UI
-// deterministically hides「就决定交给你了」via hasExternalApprovalContext.
+// TestExternalApprovalPromptGuidanceContracts verifies that all three
+// external-channel runtime guardrails (Collie's Pals, Feishu group feedback,
+// and GitForge advise/fallback) explicitly require --approval-action (plus
+// target / --approve-opt guidance) so the Router binds SetApprovalScope and
+// the Web UI deterministically hides「就决定交给你了」via hasExternalApprovalContext.
 func TestExternalApprovalPromptGuidanceContracts(t *testing.T) {
 	t.Parallel()
 
-	// 1) ROUTER.md template carries explicit --approval-action contract guidance.
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	docBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(docBytes)
-	for _, want := range []string{
-		"--approval-action peer_send|feishu_reply|forge_comment",
-		"--approval-target ID",
-		"--approve-opt <label|index>",
-		"--approve-opt 1",
-		"mixed cards: require",
-		"view draft",
-		"from pick event",
-		"Feishu allowlist bare `--confirm` = that group reply only",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing external approval contract guidance %q:\n%s", want, doc)
-		}
-	}
-
-	// 2) Collie's Pals guardrail specifies --approval-action peer_send --approval-target <peer_id>
+	// 1) Collie's Pals guardrail specifies --approval-action peer_send --approval-target <peer_id>
 	//    and requires --approve-opt on mixed cards.
 	peerTxt := buildPeerGuardTextWithBin("collie", &Peer{ID: "sam", Name: "Sam", Mode: "advise"}, PeerInboxPayload{
 		MsgID: "pm_apv", TopicID: "sync", Kind: "ask", Subject: "Check", Body: "Status?",

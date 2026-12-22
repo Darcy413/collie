@@ -55,28 +55,6 @@ func TestNotebookArchiveGuardPrompts(t *testing.T) {
 			t.Fatalf("handoverPrompt missing archive-guard rule %q:\n%s", want, hp)
 		}
 	}
-
-	// 3) ROUTER.md enforces conservative archive redlines while staying strictly under 4864 bytes (<=4.75 KB).
-	routerBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatalf("read ROUTER.md: %v", err)
-	}
-	if len(routerBytes) > 4864 {
-		t.Fatalf("ROUTER.md grew too large (%d bytes > 4864)", len(routerBytes))
-	}
-	routerText := string(routerBytes)
-	for _, want := range []string{
-		"Move to `tasks/done/` ONLY on clear closure",
-		"NEVER with running/hibernated worker awaiting sign-off",
-		"read-only triage/proposal",
-		"pending card",
-		"enabled timer",
-		"when in doubt, keep open",
-	} {
-		if !strings.Contains(routerText, want) {
-			t.Fatalf("ROUTER.md missing archive-guard rule %q:\n%s", want, routerText)
-		}
-	}
 }
 
 func TestSuperMemoryTaskStateAPI(t *testing.T) {

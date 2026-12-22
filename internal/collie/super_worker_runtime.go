@@ -802,7 +802,7 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		if !askNow && !surfaceNow {
 			note = fmt.Sprintf("bypass: silent for %ds before surfacing", int(sp.bypassBlockedGrace().Seconds()))
 		}
-		text := fmt.Sprintf("worker %s is BLOCKED on a dialog (%s). Answer routine prompts via `%s answer %s <choice>`; else leave for human.\nScreen:\n%s%s", w.Name, note, sp.cliBin(), w.Name, summary, choices)
+		text := formatWorkerBlockedTriggerText(w.Name, note, sp.cliBin(), summary, choices, askNow, screenText)
 		quote := workerScreenQuote("等你确认", summary+choices)
 		if surfaceNow {
 			sp.ingestWorkerEventLocked(w, workerTriggerBlocked, text, quote, w.Name+" 等你确认", "blocked")
@@ -1917,6 +1917,40 @@ func isBypassCommandApprovalDialog(screen string) (Choice, bool) {
 		return *onceChoice, true
 	}
 	return Choice{}, false
+}
+
+// workerBlockedHooksTrustHint returns an on-demand guidance sentence for
+// trust/hooks approval dialogs so Codex hooks micro-operations stay out of the
+// static ROUTER.md prompt (zero footprint during normal operation).
+func workerBlockedHooksTrustHint(askNow bool, screenText, summary string) string {
+	combined := screenText
+	if summary != "" {
+		if combined != "" {
+			combined += "\n"
+		}
+		combined += summary
+	}
+	low := strings.ToLower(combined)
+	isHooks := isCodexHooksReviewDialog(screenText) || isCodexHooksReviewDialog(summary) ||
+		strings.Contains(low, "hooks need review") || strings.Contains(low, "review hooks")
+	isTrust := strings.Contains(low, "trust this folder") || strings.Contains(low, "trust hooks") ||
+		strings.Contains(low, "continue without trusting")
+	if !isHooks && !isTrust {
+		return ""
+	}
+	if askNow {
+		return ` For trust/hooks dialogs under ask-before-tool, leave the choice to the human and never select "Review hooks".`
+	}
+	if isHooks {
+		return ` For Codex hooks review in bypass mode, pick "Continue without trusting" or send esc; never select "Review hooks".`
+	}
+	return ` For trust dialogs in bypass mode, answer safely via choice or esc; never select "Review hooks".`
+}
+
+func formatWorkerBlockedTriggerText(workerName, note, bin, summary, choices string, askNow bool, screenText string) string {
+	hint := workerBlockedHooksTrustHint(askNow, screenText, summary)
+	return fmt.Sprintf("worker %s is BLOCKED on a dialog (%s). Answer routine prompts via `%s answer %s <choice>`; else leave for human.%s\nScreen:\n%s%s",
+		workerName, note, bin, workerName, hint, summary, choices)
 }
 
 // isCodexHooksReviewDialog matches Codex's startup "Hooks need review" prompt

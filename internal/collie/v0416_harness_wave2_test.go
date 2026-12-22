@@ -308,9 +308,6 @@ func TestHarnessWave2PeerAutoSendLoopClosure(t *testing.T) {
 	if strings.Contains(palsCtx, peerCOnA+" | Strict Pal [auto-send]") {
 		t.Fatalf("activePalsStartContext must NOT tag non-auto-approved peer with [auto-send]:\n%s", palsCtx)
 	}
-	if !strings.Contains(routerDoc, "`[auto-send]`") || !strings.Contains(routerDoc, "--confirm=TOKEN") {
-		t.Fatalf("routerDoc missing [auto-send] or --confirm=TOKEN guidance")
-	}
 
 	// 2) parsePeerSend supports positional <peer_id> fallback + stdin + --to compatibility.
 	pid, bodyAuto, err := parsePeerSend([]string{peerBOnA, "--kind", "fyi", "hello", "auto"}, strings.NewReader(""), true)

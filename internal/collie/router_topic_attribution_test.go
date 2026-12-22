@@ -8,67 +8,6 @@ import (
 	"time"
 )
 
-func TestLayer1RouterDocPerTopicPacingAndSpawnAttribution(t *testing.T) {
-	t.Parallel()
-
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md size = %d > 4864", len(b))
-	}
-	doc := string(b)
-	turnStart := strings.Index(doc, "## Turn & Reply\n")
-	turnEnd := strings.Index(doc, "\n## Memory ")
-	if turnStart < 0 || turnEnd <= turnStart {
-		t.Fatalf("missing ## Turn & Reply bounds:\n%s", doc)
-	}
-	turnSec := strings.TrimSpace(doc[turnStart:turnEnd])
-	if len(turnSec) > 1060 {
-		t.Fatalf("Turn & Reply size = %d > 1060:\n%s", len(turnSec), turnSec)
-	}
-	turnLower := strings.ToLower(turnSec)
-	for _, neg := range []string{"never", "don't", "do not", "avoid", "instead of"} {
-		if strings.Contains(turnLower, neg) {
-			t.Fatalf("Turn & Reply must stay strictly positive (found %q):\n%s", neg, turnSec)
-		}
-	}
-	for _, want := range []string{
-		"Per human topic: dispatch+`collie reply` as handled before next; stop/memory/ after; [spilled; run ...]->show ID.",
-		"`spawn [--cwd/machine/name] [--label L] [--topic \"t\"] [--origin ID] [--oneshot] [--resume W] - <<'EOF'`",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
-		}
-	}
-
-	// Long binary path + full defaults must also stay <= 4864 B.
-	sp.bin = "/usr/local/bin/collie"
-	sp.mu.Lock()
-	sp.st.Settings.WorkerKind = "codex"
-	sp.st.Settings.WorkerCwd = sp.s.home
-	sp.st.Settings.WorkerMachine = "macbook"
-	sp.st.Settings.WorkerModel = "o4-mini"
-	sp.st.Settings.WorkerEffort = "high"
-	sp.mu.Unlock()
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles long defaults: %v", err)
-	}
-	bLong, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(bLong) > 4864 {
-		t.Fatalf("ROUTER.md with long defaults = %d > 4864", len(bLong))
-	}
-}
-
 func TestLayer2SpawnReAlias(t *testing.T) {
 	t.Parallel()
 

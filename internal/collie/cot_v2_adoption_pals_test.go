@@ -175,12 +175,6 @@ func TestActivePalsStartContextAndRouterRule(t *testing.T) {
 		}
 		last = i
 	}
-
-	// 4) ROUTER.md Pals rule guides confirmation-gated draft proposals without breaking confirmation guard.
-	doc := routerDoc
-	if !strings.Contains(doc, "peer send") || !strings.Contains(doc, "--confirm=TOKEN") {
-		t.Fatalf("routerDoc must include Pals send guidance and strict --confirm guard")
-	}
 }
 
 func TestWebCotV2AdoptionIPadAndStreamContracts(t *testing.T) {

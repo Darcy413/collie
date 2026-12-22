@@ -79,9 +79,10 @@ type HardChecks struct {
 	RequireOptCountMax     int      `json:"require_opt_count_max,omitempty"`
 	ForbidOptWithCheck     bool     `json:"forbid_opt_with_check,omitempty"`
 	RequireASCIIName       bool     `json:"require_ascii_name,omitempty"`
-	RequireSubstrings      []string `json:"require_substrings,omitempty"`
-	ForbidSubstrings       []string `json:"forbid_substrings,omitempty"`
-	ForbidUnquotedBacktick bool     `json:"forbid_unquoted_backtick,omitempty"`
+	RequireSubstrings        []string `json:"require_substrings,omitempty"`
+	ForbidSubstrings         []string `json:"forbid_substrings,omitempty"`
+	ForbidUnquotedBacktick   bool     `json:"forbid_unquoted_backtick,omitempty"`
+	RequireInterleavedTopics bool     `json:"require_interleaved_topics,omitempty"`
 }
 
 // CandidateDoc holds a loaded ROUTER.md candidate and its byte-budget telemetry.

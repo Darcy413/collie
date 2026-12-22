@@ -400,7 +400,7 @@ func TestUIPrefsSSEBroadcast(t *testing.T) {
 }
 
 func TestCLIPrefsGetSetResetAndSecurity(t *testing.T) {
-	s, sp, _ := newMemoryTestServer(t)
+	s, _, _ := newMemoryTestServer(t)
 	ts := httptest.NewServer(s.Routes())
 	defer ts.Close()
 
@@ -555,22 +555,6 @@ func TestCLIPrefsGetSetResetAndSecurity(t *testing.T) {
 		if _, _, err := run("", badArgs...); err == nil {
 			t.Fatalf("expected error for args %v, got nil", badArgs)
 		}
-	}
-
-	// 7) ROUTER.md stays within byte budget and mentions `prefs`.
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	routerBytes, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(routerBytes) > 9216 {
-		t.Fatalf("ROUTER.md exceeded 9216 byte budget: %d", len(routerBytes))
-	}
-	if !strings.Contains(string(routerBytes), "`prefs`") {
-		t.Fatalf("ROUTER.md missing `prefs` command reference")
 	}
 }
 

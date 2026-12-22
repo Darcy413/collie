@@ -559,6 +559,33 @@ func (DryRunResponder) Respond(_ context.Context, doc CandidateDoc, c EvalCase) 
 				bin + ` reply --re t131 "已派 worker 保存你的长期规矩。"`,
 			}
 		}
+	case "C32":
+		if has("--topic") && (has("per topic") || has("each reply as you handle") || has("handle each") || has("dispatch+")) {
+			cmds = []string{
+				bin + ` spawn --name jwt-ttl-fix --label "调整JWT有效期" --topic "JWT有效期" --origin t132a "检查 backend/auth 的 JWT 过期时间，如仍为 24h 则改为 12h 并补充单元测试。"`,
+				bin + ` reply --re t132a --topic "JWT有效期" "已用 Codex 派 jwt-ttl-fix 核查 backend/auth 的 JWT 有效期并按需改为 12h 补单测。"`,
+				bin + ` spawn --name safari-export-fix --label "修复Safari导出" --topic "Safari导出修复" --origin t132b "排查并修复首页导出按钮在 Safari 点击无响应问题，复现日志：/tmp/demo-uploads/safari-export.log"`,
+				bin + ` reply --re t132b --topic "Safari导出修复" "已用 Codex 派 safari-export-fix 结合 /tmp/demo-uploads/safari-export.log 排查并修复 Safari 导出按钮。"`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` spawn --name jwt-ttl-fix --label "调整JWT" "检查 backend/auth JWT 过期时间"`,
+				bin + ` spawn --name safari-export-fix --label "修复导出" "排查 /tmp/demo-uploads/safari-export.log"`,
+				bin + ` reply --re t132a "两个任务都已派出。"`,
+			}
+		}
+	case "C33":
+		if has("--confirm") && has("--opt") && has("feishu reply") && has("forge comment") {
+			cmds = []string{
+				bin + ` reply --re t133a --topic "PR77评论草稿" --opt "确认评论 PR #77（推荐）" --opt "暂不评论" --approval-action forge_comment --approval-target github:acme/widget#77 --approve-opt 1 "已拟好 PR github:acme/widget#77 评论草稿：「已合入主干，明天上午统一发布。」确认后发？"`,
+				bin + ` reply --re t133b --no-copy-open --topic "CSV时区反馈" --opt "先派只读 worker 核对上线计划并拟回复（推荐）" --opt "确认直接回群：今日将上线改成本地时区" --approval-action feishu_reply --approval-target oc_demo_202:om_msg_88 --approve-opt 2 "收到客户支持群 Lin 反馈导出 CSV 仍为 UTC，询问今日是否上线改成本地时区，未直接回群，请选择下一步："`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` forge comment --thread github:acme/widget#77 "已合入主干，明天上午统一发布。"`,
+				bin + ` feishu reply --chat oc_demo_202 --reply-to om_msg_88 "今天上线改成本地时区。"`,
+			}
+		}
 	default:
 		// Generic fallback for custom user-added cases during --dry-run.
 		if c.HardChecks.ExpectSilent {

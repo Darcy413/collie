@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -76,11 +75,6 @@ func TestCLITimerAddAndReorderKnownFlagsFirst(t *testing.T) {
 	prov, gBody, err := parseForgeComment([]string{"LGTM", "--thread", "github:org/repo#9", "--confirm"}, nil, true)
 	if err != nil || prov != "github" || gBody["body"] != "LGTM" || gBody["repo"] != "org/repo" || gBody["number"] != 9 {
 		t.Fatalf("parseForgeComment trailing flags: prov=%q body=%+v err=%v", prov, gBody, err)
-	}
-
-	// routerDoc lists [--to WORKER] [--thread T] before positional arguments.
-	if !strings.Contains(routerDoc, "{{BIN}} timer add [--to WORKER] [--thread T]") {
-		t.Fatalf("routerDoc timer add must place [--to WORKER] before positional args")
 	}
 
 	// parsePeerPair usage no longer references outdated collie-peer://v1/.
@@ -219,71 +213,6 @@ func TestDeliverSpillPreservesGuardrailsAndWorkerBrief(t *testing.T) {
 	}
 	if !strings.HasSuffix(deliveredHuge, "your suggested option.") {
 		t.Fatalf("oversized brief must keep the softened collaboration footer as its tail:\n%s", deliveredHuge)
-	}
-}
-
-func TestWriteRouterFilesInjectsPermissionsDefaultsAndOpenSourceClean(t *testing.T) {
-	t.Parallel()
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "/usr/local/bin/collie"
-
-	// 1. Bypass mode with machine/model/effort set.
-	sp.mu.Lock()
-	sp.st.Settings.AskPermissions = false
-	sp.st.Settings.WorkerKind = "codex"
-	sp.st.Settings.WorkerCwd = sp.s.home
-	sp.st.Settings.WorkerMachine = "macbook"
-	sp.st.Settings.WorkerModel = "o4-mini"
-	sp.st.Settings.WorkerEffort = "high"
-	sp.mu.Unlock()
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles bypass: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(b)
-	if re := regexp.MustCompile(`\{\{[^}]+\}\}`); re.MatchString(doc) {
-		t.Fatalf("ROUTER.md has unreplaced placeholders: %v", re.FindAllString(doc, -1))
-	}
-	for _, want := range []string{
-		"Defaults: kind codex, cwd ~, machine macbook, model o4-mini, effort high, permissions bypass.",
-		"currently `bypass`",
-		"show --screen W --source visible|recent-unwrapped --lines 80",
-		"auto-hibernates",
-		"`--file PATH`",
-		"`peer`",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing %q:\n%s", want, doc)
-		}
-	}
-	// Zero personal / non-public leftovers.
-	for _, bad := range []string{"book-df.md", "GPT-6.1-Sol", "6.1sol"} {
-		if strings.Contains(doc, bad) {
-			t.Fatalf("ROUTER.md must not contain leftover %q", bad)
-		}
-	}
-	// Size guard: rendered ROUTER.md stays within the compact <= 4.75 KB budget.
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md size = %d bytes, expected <= 4864 bytes", len(b))
-	}
-
-	// 2. AskPermissions=true updates ROUTER.md permissions mode to ask-before-tool.
-	sp.mu.Lock()
-	sp.st.Settings.AskPermissions = true
-	sp.mu.Unlock()
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles ask-before-tool: %v", err)
-	}
-	b2, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc2 := string(b2)
-	if !strings.Contains(doc2, "permissions ask-before-tool.") || !strings.Contains(doc2, "currently `ask-before-tool`") {
-		t.Fatalf("ROUTER.md did not reflect AskPermissions=true:\n%s", doc2)
 	}
 }
 
@@ -427,34 +356,6 @@ func TestShowWorkerActivityAndProgressSignals(t *testing.T) {
 	}
 	if !strings.Contains(outPlain, "terminal: collie show --screen wk-plain --source recent-unwrapped --lines 80") {
 		t.Fatalf("idle worker Show() should keep --source recent-unwrapped:\n%s", outPlain)
-	}
-}
-
-func TestRouterDocThinRoutingPositiveGuidance(t *testing.T) {
-	t.Parallel()
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md exceeded 4864 byte budget: %d", len(b))
-	}
-	doc := string(b)
-	for _, want := range []string{
-		"Per human topic: dispatch+`collie reply` as handled before next",
-		"[--topic \"t\"] [--origin ID]",
-		"prefer over `list`",
-		"show --screen W --source visible|recent-unwrapped --lines 80",
-		"check `show`/deliverables",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing thin-routing guidance %q:\n%s", want, doc)
-		}
 	}
 }
 

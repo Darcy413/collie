@@ -26,6 +26,7 @@ var (
 	boolFlags = map[string]bool{
 		"--check":        true,
 		"--no-copy-open": true,
+		"--oneshot":      true,
 		"--resume":       true,
 		"--computer":     true,
 		"--help":         true,
@@ -445,12 +446,15 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	cmdSet := map[string]bool{}
 	flagSet := map[string]bool{}
 	var topics []string
+	topicSet := map[string]bool{}
 	var optCounts []int
 	var spawnNames []string
+	var spawnIndices []int
+	var replyIndices []int
 	optWithCheck := false
 	unquotedBacktick := false
 
-	for _, cmd := range cmds {
+	for idx, cmd := range cmds {
 		fc := cmd.FullCommand()
 		cmdSet[fc] = true
 		if sp := strings.IndexByte(cmd.Subcommand, ' '); sp > 0 {
@@ -461,11 +465,20 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 			if f == "--approval-token" {
 				flagSet["--confirm"] = true
 			}
+			if fc == strings.ToLower(bin)+" spawn" && f == "--re" {
+				flagSet["--origin"] = true
+			}
 		}
 		if vals, ok := cmd.Flags["--topic"]; ok {
 			topics = append(topics, vals...)
+			for _, v := range vals {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					topicSet[trimmed] = true
+				}
+			}
 		}
 		if fc == strings.ToLower(bin)+" reply" {
+			replyIndices = append(replyIndices, idx)
 			opts := cmd.Flags["--opt"]
 			optCounts = append(optCounts, len(opts))
 			if len(opts) > 0 && len(cmd.Flags["--check"]) > 0 {
@@ -473,6 +486,7 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 			}
 		}
 		if fc == strings.ToLower(bin)+" spawn" {
+			spawnIndices = append(spawnIndices, idx)
 			spawnNames = append(spawnNames, cmd.Flags["--name"]...)
 		}
 		if cmd.HasUnquotedBacktick {
@@ -605,6 +619,10 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	}
 	if hc.ForbidUnquotedBacktick {
 		record(!unquotedBacktick, false, "unescaped backtick outside single quotes in shell command")
+	}
+	if hc.RequireInterleavedTopics {
+		interleaved := len(spawnIndices) >= 2 && len(replyIndices) >= 2 && len(topicSet) >= 2 && replyIndices[0] < spawnIndices[1]
+		record(interleaved, false, fmt.Sprintf("expected interleaved per-topic spawn+reply with >=2 distinct topics (spawns=%v replies=%v distinct_topics=%d)", spawnIndices, replyIndices, len(topicSet)))
 	}
 
 	if res.ChecksTotal == 0 {

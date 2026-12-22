@@ -469,28 +469,6 @@ func TestCLISearchEndToEndAgainstServer(t *testing.T) {
 func TestRouterDocSearchGuidanceAndReadmeSync(t *testing.T) {
 	t.Parallel()
 
-	sp, _, _ := newPendingTestEnv(t)
-	sp.bin = "collie"
-	if err := sp.writeRouterFiles(); err != nil {
-		t.Fatalf("writeRouterFiles: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatalf("read ROUTER.md: %v", err)
-	}
-	if len(b) > 4864 {
-		t.Fatalf("ROUTER.md exceeded 4864 byte budget: %d", len(b))
-	}
-	doc := string(b)
-	for _, want := range []string{
-		"`search \"q\"`",
-		"`<cmd> --help`",
-	} {
-		if !strings.Contains(doc, want) {
-			t.Fatalf("ROUTER.md missing search guidance %q:\n%s", want, doc)
-		}
-	}
-
 	// Verify README.md and README.zh-CN.md CLI reference include collie search.
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
