@@ -426,62 +426,55 @@
         if (steps[i].running) { pick = steps[i]; break; }
       }
     }
-    if (!pick) {
-      for (let i = steps.length - 1; i >= 0; i--) {
-        if (!tlIsPlanToolName(steps[i].rawName) && (steps[i].target || steps[i].cmd || steps[i].whisper)) {
-          pick = steps[i];
-          break;
-        }
-      }
-    }
-    if (!pick) pick = steps[steps.length - 1];
+    if (!pick) return null;
     const compact = (str, max = 96) => {
       const c = String(str || "").replace(/\s+/g, " ").trim();
       return c.length > max ? c.slice(0, max - 1) + "…" : c;
     };
+    const startedAt = pick.startedAt || 0;
     if (pick.kind === "thought") {
       const sum = compact(pick.target || pick.whisper || "", 80);
       if (!sum) return null;
-      return { verb: tx("tl.liveThought", "思考"), target: sum, fullTitle: pick.target || sum, mono: false };
+      return { verb: tx("tl.liveThought", "思考"), target: sum, fullTitle: pick.target || sum, mono: false, startedAt };
     }
     if (pick.kind === "tool") {
       if (tlIsPlanToolName(pick.rawName)) {
         const sum = compact(pick.target || pick.cmd || "", 72);
-        return sum ? { verb: tx("tl.livePlan", "更新计划"), target: sum, fullTitle: pick.fullTarget || sum, mono: false } : null;
+        return sum ? { verb: tx("tl.livePlan", "更新计划"), target: sum, fullTitle: pick.fullTarget || sum, mono: false, startedAt } : null;
       }
       if (pick.category === "command") {
         const cmd = compact(pick.target || pick.cmd || pick.whisper || "", 96);
         if (!cmd) return null;
-        return { verb: tx("tl.liveRun", "运行"), target: cmd, fullTitle: pick.fullTarget || pick.cmd || cmd, mono: true };
+        return { verb: tx("tl.liveRun", "运行"), target: cmd, fullTitle: pick.fullTarget || pick.cmd || cmd, mono: true, startedAt };
       }
       if (pick.category === "read") {
         const lbl = compact(tlShortenFileLabel(pick.target || pick.cmd || ""), 72);
         if (!lbl) return null;
-        return { verb: tx("tl.liveRead", "读取"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true };
+        return { verb: tx("tl.liveRead", "读取"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true, startedAt };
       }
       if (pick.category === "edit") {
         const lbl = compact(tlShortenFileLabel(pick.target || pick.cmd || ""), 72);
         if (!lbl) return null;
-        return { verb: tx("tl.liveEdit", "修改"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true };
+        return { verb: tx("tl.liveEdit", "修改"), target: lbl, fullTitle: pick.fullTarget || pick.target || lbl, mono: true, startedAt };
       }
       if (pick.category === "search") {
         const q = compact(pick.target || pick.cmd || "", 72);
         if (!q) return null;
-        return { verb: tx("tl.liveSearch", "搜索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: true };
+        return { verb: tx("tl.liveSearch", "搜索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: true, startedAt };
       }
       if (pick.category === "web") {
         const q = compact(pick.target || pick.cmd || "", 72);
         if (!q) return null;
-        return { verb: tx("tl.liveWeb", "检索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false };
+        return { verb: tx("tl.liveWeb", "检索"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false, startedAt };
       }
       if (pick.category === "subagent") {
         const q = compact(pick.target || pick.cmd || "", 72);
         if (!q) return null;
-        return { verb: tx("tl.liveSubagent", "协同"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false };
+        return { verb: tx("tl.liveSubagent", "协同"), target: q, fullTitle: pick.fullTarget || pick.target || q, mono: false, startedAt };
       }
       const other = compact(pick.target || pick.cmd || pick.rawName || "", 72);
       if (other) {
-        return { verb: pick.verb || tx("tl.liveTool", "调用"), target: other, fullTitle: pick.fullTarget || other, mono: true };
+        return { verb: pick.verb || tx("tl.liveTool", "调用"), target: other, fullTitle: pick.fullTarget || other, mono: true, startedAt };
       }
     }
     return null;
@@ -804,7 +797,7 @@
       + `</div>${whisperHtml}</div>`
       + `</summary><div class="tl-det-shell"><div class="tl-det-clip">${detailHtml}</div></div></details></div>`;
   }
-  function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled, segStatus = turn.status, anchorKey = "", segWaiting = false, segInterrupted = false) {
+  function renderTurnTimelineSegment(turn, steps, segKey, tlState, foldEnabled, segStatus = turn.status, anchorKey = "", segWaiting = false, segInterrupted = false, renderOpts = null) {
     if (!steps.length) return "";
     const errCount = steps.filter((s) => s.error).length;
     const sumDurMs = steps.reduce((acc, s) => acc + (s.durationMs > 0 ? s.durationMs : 0), 0);
@@ -866,12 +859,23 @@
     const isExpanded = segWaiting
       ? !tlState.closedTurnIds.has(segKey)
       : (tlState.openTurnIds.has(segKey) || (!foldEnabled && !tlState.closedTurnIds.has(segKey)));
-    const latest = steps[steps.length - 1];
-    const hasRunning = steps.some((s) => s.running);
-    const liveHead = (!segWaiting || hasRunning) ? tlActiveLiveHeadline(steps) : null;
+    let runningStep = null;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].running && !tlIsPlanToolName(steps[i].rawName)) { runningStep = steps[i]; break; }
+    }
+    if (!runningStep) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].running) { runningStep = steps[i]; break; }
+      }
+    }
+    const hasRunning = !!runningStep;
+    const liveHead = hasRunning ? tlActiveLiveHeadline(steps) : null;
+    const isCapsuleThinking = !liveHead && !segWaiting && (!hasRunning || runningStep.kind === "thought");
     const phasePhrase = liveHead
       ? liveHead.verb
-      : (segWaiting ? tx("tl.phaseWaiting", "等待后台任务") : tlPhasePhrase(latest));
+      : (segWaiting
+        ? tx("tl.phaseWaiting", "等待后台任务")
+        : (isCapsuleThinking ? tx("tl.phaseThinking", "正在思考") : tlPhasePhrase(runningStep)));
     let liveSummaryHtml = "";
     if (liveHead) {
       liveSummaryHtml = `<span class="tl-cap-summary is-live-target${liveHead.mono ? " is-mono" : ""}"${liveHead.fullTitle ? ` title="${esc(liveHead.fullTitle)}"` : ""}>${esc(liveHead.target)}</span>`;
@@ -880,7 +884,7 @@
       const waitMeta = [waitDur ? tx("tl.doneSummaryDurOnly", "思考 {dur}", { dur: waitDur }) : "", countsText].filter(Boolean).join(" · ");
       liveSummaryHtml = waitMeta ? `<span class="tl-cap-summary" title="${esc(waitMeta)}">· ${esc(waitMeta)}</span>` : "";
     } else if (countsText) {
-      liveSummaryHtml = `<span class="tl-cap-summary">· ${esc(countsText)}</span>`;
+      liveSummaryHtml = `<span class="tl-cap-summary" title="${esc(countsText)}">· ${esc(countsText)}</span>`;
     }
     const prevCount = tlState.prevStepCounts?.get?.(segKey) || 0;
     const enteringNew = prevCount > 0 && steps.length > prevCount;
@@ -892,11 +896,19 @@
         turnStartedAt = steps[i].startedAt;
       }
     }
+    const capStartedAt = liveHead
+      ? (liveHead.startedAt || 0)
+      : (segWaiting
+        ? 0
+        : (isCapsuleThinking
+          ? (Number(turn?.user?.msg?.started_at) || turnStartedAt)
+          : (runningStep?.startedAt || 0)));
     let durHtml = "";
-    if (turnStartedAt > 0 && (!segWaiting || hasRunning)) {
-      const elapsed = Math.max(100, Date.now() - turnStartedAt);
-      durHtml = `<span class="tl-cap-dur" data-dur-for="${esc(segKey)}" data-started-at="${turnStartedAt}">${esc(tlFormatRunningMs(elapsed))}</span>`;
-    } else if (sumDurMs > 0 && !(segWaiting && !hasRunning)) {
+    if (capStartedAt > 0 && (!segWaiting || hasRunning)) {
+      const elapsed = Math.max(100, Date.now() - capStartedAt);
+      durHtml = `<span class="tl-cap-dur" data-dur-for="${esc(segKey)}" data-started-at="${capStartedAt}">${esc(tlFormatRunningMs(elapsed))}</span>`;
+      if (renderOpts && !renderOpts.isEnded) renderOpts.hasTimedRunningStep = true;
+    } else if (!liveHead && !hasRunning && sumDurMs > 0 && !segWaiting) {
       const ds = tlFormatDurMs(sumDurMs);
       if (ds) durHtml = `<span class="tl-cap-dur">${esc(ds)}</span>`;
     }
@@ -931,7 +943,9 @@
     const grouped = tlGroupConsecutiveSteps(steps);
     const railInnerHtml = grouped.map((s) => renderTlStep(s, tlState)).join("");
 
-    const headTitle = liveHead?.fullTitle || liveHead?.target || phasePhrase;
+    const headTitle = liveHead
+      ? (liveHead.fullTitle || liveHead.target || phasePhrase)
+      : (!segWaiting && countsText ? `${phasePhrase} · ${countsText}` : phasePhrase);
     const anchorAttr = anchorKey ? ` data-anchor-key="${esc(anchorKey)}"` : "";
     return `<div class="tl-capsule is-live${segWaiting ? " is-waiting" : ""}${isExpanded ? " is-expanded" : ""}" data-capsule="${esc(segKey)}" data-seg-key="cap:${esc(segKey)}"${anchorAttr}>`
       + `<button type="button" class="tl-cap-head" data-toggle-capsule="${esc(segKey)}" aria-expanded="${isExpanded ? "true" : "false"}"${headTitle ? ` title="${esc(headTitle)}"` : ""}>`
@@ -1033,7 +1047,7 @@
           ? `${rawRef?.step_id || ""}|${refStep.kind || ""}|${refStep.startedAt || Number(rawRef?.started_at) || 0}|${refStep.rawName || rawRef?.name || ""}|${String(refStep.target || refStep.text || rawRef?.text || "").slice(0, 64)}`
           : segKey;
         const capAnchor = allocAnchorKey("cap", capSeed);
-        partsHtml.push(renderTurnTimelineSegment(turn, built, segKey, tlState, foldEnabled, segStatus, capAnchor, !!seg.waiting, !!seg.interrupted));
+        partsHtml.push(renderTurnTimelineSegment(turn, built, segKey, tlState, foldEnabled, segStatus, capAnchor, !!seg.waiting, !!seg.interrupted, renderOpts));
       } else if (seg.kind === "ask") {
         const am = seg.item.msg;
         const askAnchor = allocAnchorKey("ask", `${am.started_at || 0}|${am.name || ""}|${(am.text || "").length}|${String(am.text || "").slice(0, 96)}`);
@@ -1111,13 +1125,13 @@
     el._tlTicker = 0;
   }
   function syncTlLiveTicker(el) {
-    if (!el || document.hidden || el._isEnded || !el._hasRunningStep) {
+    if (!el || document.hidden || el._isEnded || !el._hasTimedLiveDur) {
       stopTlLiveTicker(el);
       return;
     }
     if (el._tlTicker) return;
     el._tlTicker = setInterval(() => {
-      if (document.hidden || el._isEnded || !el._hasRunningStep) {
+      if (document.hidden || el._isEnded || !el._hasTimedLiveDur) {
         stopTlLiveTicker(el);
         return;
       }
