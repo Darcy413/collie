@@ -2908,8 +2908,8 @@
     wireDOM();
     if (!initialized) {
       initialized = true;
-      renderTriggers();
-    } else {
+      if (!opts.deferRender) renderTriggers();
+    } else if (!opts.deferRender) {
       renderTriggers();
     }
     fetchQuota({ localOnly: !activeContext.machine && !dispatchContext.machine });

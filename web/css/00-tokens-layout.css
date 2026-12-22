@@ -21,6 +21,7 @@
 @property --notes-shift { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --comp-pl { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @property --comp-pr { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --q-val { syntax: "<number>"; inherits: true; initial-value: 0; }
 @font-face {
   font-family: "Collie EmDash";
   src: local("PingFang SC"), local("Hiragino Sans GB"), local("Microsoft YaHei"), local("Noto Sans CJK SC");

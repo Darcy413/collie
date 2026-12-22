@@ -262,10 +262,11 @@ type superView struct {
 	// for unclosed active human chat:main messages. Replied messages are omitted.
 	MsgStates map[string]MsgStateView `json:"msg_states,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
-	LastReadEntryID     string `json:"last_read_entry_id,omitempty"`
-	EndedWorkersTotal   int    `json:"ended_workers_total,omitempty"`
-	EndedWorkersOmitted int    `json:"ended_workers_omitted,omitempty"`
-	Queued              int    `json:"queued"`
+	LastReadEntryID       string `json:"last_read_entry_id,omitempty"`
+	EndedWorkersTotal     int    `json:"ended_workers_total,omitempty"`
+	EndedWorkersOmitted   int    `json:"ended_workers_omitted,omitempty"`
+	EndedWorkersTruncated bool   `json:"ended_workers_truncated,omitempty"`
+	Queued                int    `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int  `json:"queued_router"`
 	Paused       bool `json:"paused"`
@@ -612,6 +613,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	activity := make(map[string]string, len(sp.st.Workers))
 	activeWorkers := make([]*Worker, 0, len(sp.st.Workers))
 	endedWorkers := make([]*Worker, 0, len(sp.st.Workers))
+	hasOlderEnded := false
 	for _, w := range sp.st.Workers {
 		if w == nil {
 			continue
@@ -628,6 +630,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 			last = w.CreatedAt // legacy worker without an end timestamp
 		}
 		if !opts.allWorkers && w.Ended && now.Sub(last) >= 12*time.Hour {
+			hasOlderEnded = true
 			continue
 		}
 		cp := cloneWorkerForDisplay(w, display)
@@ -663,6 +666,9 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 			v.EndedWorkerIndex = append(v.EndedWorkerIndex, endedWorkerIndexEntry(ow))
 		}
 		endedWorkers = endedWorkers[:superDefaultEndedWorkersCap]
+	}
+	if !opts.allWorkers && (hasOlderEnded || v.EndedWorkersOmitted > len(v.EndedWorkerIndex)) {
+		v.EndedWorkersTruncated = true
 	}
 	v.Workers = make([]*Worker, 0, len(activeWorkers)+len(endedWorkers))
 	v.Workers = append(v.Workers, activeWorkers...)

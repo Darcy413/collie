@@ -3997,131 +3997,108 @@
     }
   }
 
-  var quotaLoadPromise = null;
-  var quotaScriptPromise = null;
-  var quotaOpenSeq = 0;
-  var quotaInited = false;
-  var quotaPendingEvent = null;
+  var quotaLoadPromise = null, quotaScriptPromise = null, quotaOpenSeq = 0, quotaInited = false, quotaPendingEvent = null;
+  function qLitePick(snap, ctx, reqKind) {
+    if (reqKind && !ctx?.kind) return null;
+    if (snap.trigger && (!ctx?.source || ctx.source === "router")) return snap.trigger;
+    const as = snap.agents || [], ag = (ctx?.kind && as.find((a) => a?.status === "ok" && a.kind === ctx.kind)) || as.find((a) => a?.status === "ok");
+    let min = 101;
+    for (const p of ag?.pools || []) for (const w of p.windows || []) min = Math.min(min, w.over ? 0 : Math.max(0, Math.round(w.remaining_pct ?? 101)));
+    return min > 100 ? null : { min, level: !min ? "exhausted" : min < 20 ? "low" : "normal", kind: ag.kind || "", fallback: !!(ctx?.kind && ag.kind !== ctx.kind) };
+  }
+  function renderQuotaTriggersLite() {
+    if (quotaInited && window.__collieQuota?.syncTriggers) return;
+    const snap = quotaPendingEvent, rt = sup?.router;
+    const sum = snap ? qLitePick(snap, resolveActiveQuotaContext())
+      : (rt?.error?.code === "quota" ? { min: 0, level: "exhausted", kind: rt.quota_kind || rt.kind || "" } : null);
+    const dSum = snap && composerDispatchBarEnabled() ? (snap.dispatch_trigger || qLitePick(snap, resolveDispatchQuotaContext(), 1)) : null;
+    const show = !!sum, lv = sum?.level || "", fb = !!sum?.fallback, pct = show ? `${sum.min}%` : "";
+    const tip = `${tx("quota.title", "")}${show ? ` · ${sum.kind ? sum.kind + " " : ""}${pct}` : ""}`;
+    const setLv = (el, on, l) => { el.classList.toggle("is-low", on && l === "low"); el.classList.toggle("is-exhausted", on && l === "exhausted"); };
+    const set = (el, on, l, txt, t) => { if (!el) return; el.hidden = !on; setLv(el, on, l); if (txt !== null) el.textContent = on ? txt : ""; el.title = on ? t : ""; };
+    for (const id of ["#nav-quota", "#rail-quota"]) {
+      const btn = $(id), ring = $(id + "-ring");
+      if (!btn) continue;
+      btn.hidden = !show; btn.title = tip; btn.setAttribute("aria-label", tip); btn.classList.toggle("is-quota-fallback", fb);
+      if (ring) {
+        const v = show ? String(sum.min) : "0";
+        ring.classList.toggle("is-unknown", !show); ring.classList.toggle("is-fallback", show && fb); setLv(ring, show && !fb, lv);
+        ring.setAttribute("value", v); ring.style.setProperty("--q-val", v);
+      }
+    }
+    const dVis = !!(dSum && !dSum.fallback && dSum.scope !== "fallback"), dp = dVis ? `${dSum.min}%` : "", aVis = !dVis && show && !fb && sum.scope !== "all" && (lv === "low" || lv === "exhausted");
+    set($("#t-quota"), dVis, dSum?.level, dp, dp);
+    set($("#super-quota-alert"), aVis, lv, null, tip);
+    const cTxt = $("#super-quota-alert-text");
+    if (cTxt) cTxt.textContent = aVis ? tx(lv === "exhausted" ? "quota.composerExhausted" : "quota.composerLow", "", { pct }) : "";
+    const chp = $("#chp-quota-sub");
+    if (chp) { chp.textContent = show ? pct : tx("common.view", ""); setLv(chp, !fb, lv); chp.classList.toggle("is-fallback", fb); }
+  }
   function initQuotaIfLoaded() {
     if (!window.__collieQuota?.init) return false;
-    window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
+    window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext, deferRender: !!quotaPendingEvent });
     quotaInited = true;
-    if (quotaPendingEvent) {
-      const ev = quotaPendingEvent;
-      quotaPendingEvent = null;
-      try { window.__collieQuota?.onEvent?.(ev); } catch {}
-    }
+    if (quotaPendingEvent) { const ev = quotaPendingEvent; quotaPendingEvent = null; try { window.__collieQuota?.onEvent?.(ev); } catch {} }
     return true;
   }
   function handleQuotaSSEEvent(parsed) {
-    if (quotaInited && window.__collieQuota?.onEvent) {
-      window.__collieQuota.onEvent(parsed);
-      return;
-    }
+    const q = window.__collieQuota;
+    if (quotaInited && q?.onEvent) { q.onEvent(parsed); return; }
     quotaPendingEvent = parsed;
-    if (window.__collieQuota?.onEvent && isQuotaStyleReady()) {
-      initQuotaIfLoaded();
-    }
+    if (q?.onEvent && isQuotaStyleReady()) { initQuotaIfLoaded(); return; }
+    renderQuotaTriggersLite();
   }
-  function isQuotaStyleReady() {
-    const existing = document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
-    return !!(existing && (existing.dataset?.loaded === "1" || existing.sheet));
-  }
+  const findQuotaLink = () => document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
+  const isQuotaStyleReady = () => { const el = findQuotaLink(); return !!(el && (el.dataset?.loaded === "1" || el.sheet)); };
   function loadQuotaStyle(url) {
-    const existing = document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
-    if (existing) {
-      if (existing.dataset?.loaded === "1" || existing.sheet) return Promise.resolve();
-      return new Promise((resolve, reject) => {
-        existing.addEventListener("load", () => { if (existing.dataset) existing.dataset.loaded = "1"; resolve(); }, { once: true });
-        existing.addEventListener("error", () => {
-          try { existing.remove?.(); } catch {}
-          reject(new Error("quota.css failed"));
-        }, { once: true });
-      });
-    }
+    const existing = findQuotaLink();
+    if (existing && (existing.dataset?.loaded === "1" || existing.sheet)) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = url;
-      if (link.dataset) link.dataset.quotaCss = "1";
+      const link = existing || document.createElement("link");
+      if (!existing) { link.rel = "stylesheet"; link.href = url; if (link.dataset) link.dataset.quotaCss = "1"; }
       link.addEventListener("load", () => { if (link.dataset) link.dataset.loaded = "1"; resolve(); }, { once: true });
-      link.addEventListener("error", () => {
-        try { link.remove?.(); } catch {}
-        reject(new Error("quota.css failed"));
-      }, { once: true });
-      const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
-      if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
-      else (document.head || document.documentElement).appendChild(link);
+      link.addEventListener("error", () => { try { link.remove?.(); } catch {} reject(new Error("quota.css failed")); }, { once: true });
+      if (!existing) {
+        const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
+        if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
+        else (document.head || document.documentElement).appendChild(link);
+      }
     });
   }
   function loadQuotaScript(url) {
     if (window.__collieQuota?.open) return Promise.resolve(window.__collieQuota);
     if (quotaScriptPromise) return quotaScriptPromise;
     const sp = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = url;
-      script.async = true;
-      script.addEventListener("load", () => {
-        if (window.__collieQuota?.open) resolve(window.__collieQuota);
-        else {
-          try { script.remove?.(); } catch {}
-          reject(new Error("quota.js unavailable"));
-        }
-      }, { once: true });
-      script.addEventListener("error", () => {
-        try { script.remove?.(); } catch {}
-        reject(new Error("quota.js failed"));
-      }, { once: true });
-      (document.head || document.body || document.documentElement).appendChild(script);
-    }).finally(() => {
-      if (quotaScriptPromise === sp) quotaScriptPromise = null;
-    });
-    quotaScriptPromise = sp;
-    return sp;
+      const s = document.createElement("script");
+      s.src = url; s.async = true;
+      const fail = () => { try { s.remove?.(); } catch {} reject(new Error("quota.js failed")); };
+      s.addEventListener("load", () => (window.__collieQuota?.open ? resolve(window.__collieQuota) : fail()), { once: true });
+      s.addEventListener("error", fail, { once: true });
+      (document.head || document.body || document.documentElement).appendChild(s);
+    }).finally(() => { if (quotaScriptPromise === sp) quotaScriptPromise = null; });
+    return (quotaScriptPromise = sp);
   }
   function ensureQuotaLoaded() {
-    if (window.__collieQuota?.open && isQuotaStyleReady()) {
-      if (!quotaInited) initQuotaIfLoaded();
-      return Promise.resolve(window.__collieQuota);
-    }
+    if (window.__collieQuota?.open && isQuotaStyleReady()) { if (!quotaInited) initQuotaIfLoaded(); return Promise.resolve(window.__collieQuota); }
     if (quotaLoadPromise) return quotaLoadPromise;
-    const cssUrl = versionedLazyAssetUrl("quota.css", "css");
-    const jsUrl = versionedLazyAssetUrl("quota.js", "js");
-    const p = Promise.all([loadQuotaStyle(cssUrl), loadQuotaScript(jsUrl)])
+    const p = Promise.all([loadQuotaStyle(versionedLazyAssetUrl("quota.css", "css")), loadQuotaScript(versionedLazyAssetUrl("quota.js", "js"))])
       .then(([, apiObj]) => {
         const q = apiObj || window.__collieQuota;
-        if (!q?.open) throw new Error("quota unavailable");
-        if (!isQuotaStyleReady()) throw new Error("quota.css failed");
+        if (!q?.open || !isQuotaStyleReady()) throw new Error("quota unavailable");
         if (!quotaInited) initQuotaIfLoaded();
         return q;
-      })
-      .finally(() => {
-        if (quotaLoadPromise === p) quotaLoadPromise = null;
-      });
-    quotaLoadPromise = p;
-    return p;
+      }).finally(() => { if (quotaLoadPromise === p) quotaLoadPromise = null; });
+    return (quotaLoadPromise = p);
   }
   function openQuotaPopover(triggerEl) {
-    if (window.__collieQuota?.open && isQuotaStyleReady()) {
-      if (!quotaInited) initQuotaIfLoaded();
-      window.__collieQuota.open(triggerEl);
-      return Promise.resolve(true);
-    }
+    if (window.__collieQuota?.open && isQuotaStyleReady()) { if (!quotaInited) initQuotaIfLoaded(); window.__collieQuota.open(triggerEl); return Promise.resolve(true); }
     const seq = ++quotaOpenSeq;
-    return ensureQuotaLoaded().then(() => {
-      if (seq !== quotaOpenSeq) return false;
-      window.__collieQuota?.open?.(triggerEl);
-      return true;
-    }).catch(() => {
-      if (seq === quotaOpenSeq) {
-        toast(tx("common.quotaLoadFailed", "订阅额度组件加载失败，请重试"), "attn");
-      }
-      return false;
-    });
+    return ensureQuotaLoaded().then(() => (seq === quotaOpenSeq ? (window.__collieQuota?.open?.(triggerEl), true) : false))
+      .catch(() => { if (seq === quotaOpenSeq) toast(tx("common.quotaLoadFailed", ""), "attn"); return false; });
   }
   for (const qSel of ["#nav-quota", "#rail-quota", "#t-quota", "#super-quota-alert"]) {
     $(qSel)?.addEventListener("click", (e) => {
-      if (window.__collieQuota?.open && quotaInited && isQuotaStyleReady()) return;
+      if (quotaInited && window.__collieQuota?.open && isQuotaStyleReady()) return;
       e.preventDefault();
       openQuotaPopover(e.currentTarget);
     });
@@ -4889,7 +4866,10 @@
     try { renderNotebook(); } catch {}
     try { syncDrawerBackButtons(); } catch {}
     if (activeWorkerKey) try { syncWorkerDrawerMeta({ skipThreadRedraw: true }); } catch {}
-    try { window.__collieQuota?.onLangChange?.(); } catch {}
+    try {
+      if (window.__collieQuota?.onLangChange) window.__collieQuota.onLangChange();
+      else renderQuotaTriggersLite();
+    } catch {}
     try { window.__collieShareCard?.onLangChange?.(); } catch {}
     try { $$("select").forEach((s) => syncPick(s)); } catch {}
     if (view === "prefs") {

@@ -64,15 +64,28 @@ var quotaAgentOrder = []string{"agy", "codex", "claude", "cursor"}
 // When queried with ?machine=all on a hub, Machines contains one grouped entry
 // per online machine (local hub first, followed by connected remote nodes).
 type QuotaSnapshot struct {
-	UpdatedAt          string             `json:"updated_at,omitempty"`
-	Stale              bool               `json:"stale,omitempty"`
-	Refreshing         bool               `json:"refreshing,omitempty"`
-	RefreshCooldownSec int                `json:"refresh_cooldown_sec,omitempty"`
-	Agents             []AgentQuota       `json:"agents"`
-	Machines           []MachineQuota     `json:"machines,omitempty"`
-	TokenUsage         *QuotaTokenUsage   `json:"token_usage,omitempty"`
-	UsageLink          *QuotaUsageLink    `json:"usage_link,omitempty"`
-	RecentWorkerUsage  []QuotaWorkerUsage `json:"recent_worker_usage,omitempty"`
+	UpdatedAt          string               `json:"updated_at,omitempty"`
+	Stale              bool                 `json:"stale,omitempty"`
+	Refreshing         bool                 `json:"refreshing,omitempty"`
+	RefreshCooldownSec int                  `json:"refresh_cooldown_sec,omitempty"`
+	Agents             []AgentQuota         `json:"agents"`
+	Machines           []MachineQuota       `json:"machines,omitempty"`
+	TokenUsage         *QuotaTokenUsage     `json:"token_usage,omitempty"`
+	UsageLink          *QuotaUsageLink      `json:"usage_link,omitempty"`
+	RecentWorkerUsage  []QuotaWorkerUsage   `json:"recent_worker_usage,omitempty"`
+	Trigger            *QuotaTriggerSummary `json:"trigger,omitempty"`
+	DispatchTrigger    *QuotaTriggerSummary `json:"dispatch_trigger,omitempty"`
+}
+
+// QuotaTriggerSummary is a compact server-projected summary for cold-boot
+// quota ring & low/exhausted composer alert rendering before /quota.js loads.
+type QuotaTriggerSummary struct {
+	Min      int    `json:"min"`
+	Over     bool   `json:"over,omitempty"`
+	Level    string `json:"level"`
+	Kind     string `json:"kind,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+	Fallback bool   `json:"fallback,omitempty"`
 }
 
 // QuotaWorkerUsage summarizes recent worker dispatch frequency for a single
@@ -834,6 +847,76 @@ func (s *Server) collectRecentWorkerUsage(now time.Time) []QuotaWorkerUsage {
 		}
 	}
 	return out
+}
+
+type quotaBroadcastContext struct {
+	activeKind      string
+	activeModel     string
+	dispatchEnabled bool
+	workerKind      string
+	workerModel     string
+	models          []string
+	key             string
+}
+
+func (s *Server) quotaBroadcastCtx() quotaBroadcastContext {
+	var out quotaBroadcastContext
+	if s == nil || s.sup == nil {
+		return out
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	eff := sp.effectiveRouterSettingsLocked()
+	effOverrides := cloneEngineOverrides(eff.EngineOverrides)
+	liveKind := normalizeQuotaKind(eff.RouterKind)
+	routerModel := strings.TrimSpace(eff.RouterModel)
+	if run := sp.routerRunLocked(); run != nil {
+		if m := strings.TrimSpace(run[0]); m != "" {
+			routerModel = m
+		}
+	} else if launch := sp.routerLaunchLocked(); launch != nil {
+		if m := strings.TrimSpace(launch.Model); m != "" {
+			routerModel = m
+		}
+	}
+	out.activeKind = liveKind
+	out.activeModel = routerModel
+	out.dispatchEnabled = sp.st.Settings.ComposerDispatchBarEnabled
+	if out.dispatchEnabled {
+		out.workerKind = normalizeQuotaKind(sp.st.Settings.WorkerKind)
+		if out.workerKind == "" {
+			out.workerKind = "claude"
+		}
+		out.workerModel = strings.TrimSpace(sp.st.Settings.WorkerModel)
+	}
+	sp.mu.Unlock()
+	if qk := s.resolveRouterQuotaKind(out.activeKind, effOverrides); qk != "" {
+		out.activeKind = normalizeQuotaKind(qk)
+	}
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" || slices.Contains(out.models, m) {
+			return
+		}
+		out.models = append(out.models, m)
+	}
+	add(out.activeModel)
+	add(out.workerModel)
+	out.key = fmt.Sprintf("%s|%s|%v|%s|%s", out.activeKind, out.activeModel, out.dispatchEnabled, out.workerKind, out.workerModel)
+	return out
+}
+
+func (s *Server) attachQuotaBroadcastMeta(snap *QuotaSnapshot, now time.Time, qctx quotaBroadcastContext) {
+	if s == nil || snap == nil {
+		return
+	}
+	s.attachRecentWorkerUsage(snap, now, qctx.models...)
+	snap.Trigger = projectQuotaTrigger(snap, now, qctx.activeKind, qctx.activeModel, false)
+	if qctx.dispatchEnabled && qctx.workerKind != "" {
+		snap.DispatchTrigger = projectQuotaTrigger(snap, now, qctx.workerKind, qctx.workerModel, true)
+	} else {
+		snap.DispatchTrigger = nil
+	}
 }
 
 func (s *Server) attachRecentWorkerUsage(snap *QuotaSnapshot, now time.Time, models ...string) {

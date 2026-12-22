@@ -550,7 +550,7 @@
     return { enabled: true, kind, model, machine, source: "dispatch" };
   }
   function syncQuotaContext() {
-    try { window.__collieQuota?.onContextChange?.(); } catch {}
+    try { if (window.__collieQuota?.onContextChange) window.__collieQuota?.onContextChange?.(); else renderQuotaTriggersLite(); } catch {}
   }
   function resetTargetOverride() {
     target = null;

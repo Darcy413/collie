@@ -933,26 +933,43 @@
     }
     return typeof v === "string" ? v : "";
   }
-  var _allKnownWorkersCache = null;
+  var _allKnownWorkersCache = null, allWk = { ok: false, p: null, list: null, err: false };
+  function hasTruncatedEnded() {
+    return !allWk.ok && !window.__collieDemo && (!!sup?.ended_workers_truncated || (sup?.ended_workers_omitted || 0) > (sup?.ended_worker_index?.length || 0));
+  }
+  function loadAllWorkers(opts = {}) {
+    if (allWk.ok || (!opts.force && !hasTruncatedEnded())) return Promise.resolve(allWk.ok);
+    if (allWk.p) return allWk.p;
+    const seq = loginSeq, rr = () => { try { renderSessions(); window.__collieRefreshSearchResults?.(); } catch {} }, fail = () => { if (seq === loginSeq) allWk.err = true; return false; };
+    allWk.err = false;
+    const p = api("/api/super?workers=all").then((d) => {
+      if (seq !== loginSeq || !Array.isArray(d?.workers)) return fail();
+      allWk.list = d.workers.filter((w) => w?.ended);
+      allWk.ok = true; _allKnownWorkersCache = null;
+      return true;
+    }).catch(fail).finally(() => { if (allWk.p === p) allWk.p = null; if (seq === loginSeq) rr(); });
+    allWk.p = p;
+    if (opts.rerender !== false) rr();
+    return p;
+  }
   function allKnownWorkers() {
-    const ws = Array.isArray(sup?.workers) ? sup.workers : [];
-    const idx = Array.isArray(sup?.ended_worker_index) ? sup.ended_worker_index : [];
-    if (!idx.length) return ws;
-    if (_allKnownWorkersCache && _allKnownWorkersCache.wRef === ws && _allKnownWorkersCache.wLen === ws.length
-      && _allKnownWorkersCache.iRef === idx && _allKnownWorkersCache.iLen === idx.length) {
-      return _allKnownWorkersCache.list;
-    }
-    const list = ws.concat(idx.map((e) => {
-      if (!e || typeof e !== "object") return null;
-      const out = { ...e, ended: true, task_clipped: true, _indexOnly: true };
-      if (!out.session_key && out.session) {
-        out.session_key = JSON.stringify(["", out.machine || "", out.session]);
-      }
-      if (typeof out.created_at === "number") out.created_at = normalizeEndedIndexTs(out.created_at);
-      if (typeof out.ended_at === "number") out.ended_at = normalizeEndedIndexTs(out.ended_at);
-      return out;
-    }).filter(Boolean));
-    _allKnownWorkersCache = { wRef: ws, wLen: ws.length, iRef: idx, iLen: idx.length, list };
+    const ws = Array.isArray(sup?.workers) ? sup.workers : [], idx = Array.isArray(sup?.ended_worker_index) ? sup.ended_worker_index : [], extra = allWk.list?.length ? allWk.list : null;
+    if (!idx.length && !extra) return ws;
+    const c = _allKnownWorkersCache;
+    if (c && c.wRef === ws && c.wLen === ws.length && c.iRef === idx && c.iLen === idx.length && c.aRef === extra) return c.list;
+    const key = (w) => `${w?.name || ""}|${w?.created_at || ""}`, seen = extra ? new Set(ws.map(key)) : null;
+    const list = ws.concat(
+      extra ? extra.filter((w) => !seen.has(key(w)) && seen.add(key(w))) : [],
+      idx.map((e) => {
+        if (!e || typeof e !== "object") return null;
+        const out = { ...e, ended: true, task_clipped: true, _indexOnly: true };
+        if (!out.session_key && out.session) out.session_key = JSON.stringify(["", out.machine || "", out.session]);
+        if (typeof out.created_at === "number") out.created_at = normalizeEndedIndexTs(out.created_at);
+        if (typeof out.ended_at === "number") out.ended_at = normalizeEndedIndexTs(out.ended_at);
+        return seen && seen.has(key(out)) ? null : out;
+      }).filter(Boolean)
+    );
+    _allKnownWorkersCache = { wRef: ws, wLen: ws.length, iRef: idx, iLen: idx.length, aRef: extra, list };
     return list;
   }
   let _workerLookupCache = { ref: null, len: -1, byPane: new Map(), byName: new Map() };

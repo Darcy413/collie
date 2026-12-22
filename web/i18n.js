@@ -510,6 +510,8 @@
       "side.recentFindClose": "清空并收起 (Esc)",
       "side.recentFindEmpty": "无匹配任务",
       "side.recentFindClear": "清空",
+      "side.recentLoadAllHistory": "加载全部历史",
+      "side.recentLoadingAll": "正在加载全部历史…",
       "side.startedAtTip": "启动于 {time}",
       "side.endedAtTip": "结束于 {time}",
 
@@ -3729,6 +3731,8 @@
       "side.recentFindClose": "Clear & close (Esc)",
       "side.recentFindEmpty": "No matching tasks",
       "side.recentFindClear": "Clear",
+      "side.recentLoadAllHistory": "Load full history",
+      "side.recentLoadingAll": "Loading full history…",
       "side.startedAtTip": "Started {time}",
       "side.endedAtTip": "Ended {time}",
 

@@ -863,10 +863,12 @@
       findInput.addEventListener("input", () => {
         if (recentFindIme.composing) return;
         recentFindQuery = findInput.value;
+        allWk.err = false;
         renderSessions();
       });
       findInput.addEventListener("compositionend", () => {
         recentFindQuery = findInput.value;
+        allWk.err = false;
         renderSessions();
       });
       findInput.addEventListener("keydown", (e) => {
@@ -1160,16 +1162,30 @@
       const html = `<li class="side-day-head" role="presentation" data-day="${esc(dayKey)}">${esc(dayLabel)}</li>`;
       specs.push({ key, sig: html, html });
     };
+    let hideRecentFindCount = false;
     if (activeRecentQuery) {
+      const parsedFind = parseTaskStatusPrefix(activeRecentQuery);
+      const groupFindByDay = !parsedFind.textQuery && (parsedFind.statusFilter === "ended" || parsedFind.statusFilter === "archived");
+      const trunc = hasTruncatedEnded();
+      if (parsedFind.textQuery && trunc && !allWk.p && !allWk.err) void loadAllWorkers({ rerender: false });
+      const busy = !!allWk.p;
+      const loadAllSpec = (b) => {
+        const h = `<li><button type="button" class="side-load-all-workers" data-act="load-all-workers"${b ? ' disabled aria-busy="true"' : ""}>${esc(tx(b ? "side.recentLoadingAll" : "side.recentLoadAllHistory", ""))}</button></li>`;
+        return { key: "__recent_load_all__", sig: h, html: h };
+      };
       const pool = collectSearchableTasks(wtMap, entries);
       const matches = scoreAndFilterTasks(pool, activeRecentQuery, { recentOnly: true });
       recentMatchCount = matches.length;
       if (!matches.length) {
-        const emptyHtml = `<li class="empty-hint">${esc(tx("side.recentFindEmpty", "没有匹配的任务"))}<button type="button" class="recent-empty-clear" data-act="recent-find-clear">${esc(tx("side.recentFindClear", "清空"))}</button></li>`;
-        recentSpecs = [{ key: "__recent_find_empty__", sig: emptyHtml, html: emptyHtml }];
+        if (busy || (groupFindByDay && trunc)) {
+          hideRecentFindCount = busy;
+          recentSpecs = [loadAllSpec(busy)];
+        } else {
+          const emptyHtml = `<li class="empty-hint">${esc(tx("side.recentFindEmpty", "没有匹配的任务"))}<button type="button" class="recent-empty-clear" data-act="recent-find-clear">${esc(tx("side.recentFindClear", "清空"))}</button></li>`;
+          recentSpecs = [{ key: "__recent_find_empty__", sig: emptyHtml, html: emptyHtml }];
+          if (trunc && allWk.err) recentSpecs.push(loadAllSpec(false));
+        }
       } else {
-        const parsedFind = parseTaskStatusPrefix(activeRecentQuery);
-        const groupFindByDay = !parsedFind.textQuery && (parsedFind.statusFilter === "ended" || parsedFind.statusFilter === "archived");
         recentSpecs = [];
         const seenFindDays = new Map();
         let lastFindDay = "";
@@ -1228,6 +1244,7 @@
         <span class="body"><div class="name"><span class="nm">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span>${metaHtml}</div><div class="sub">${highlightTermsHTML(subRaw, t.highlightQuery)}</div></span>${dotHtml}</a></li>`;
           recentSpecs.push({ key: "rf:" + t.key, sig: html, html });
         }
+        if (busy || (groupFindByDay && trunc)) recentSpecs.push(loadAllSpec(busy));
       }
     } else {
       const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
@@ -1288,7 +1305,7 @@
     };
     const sideScrollHydrating = !!$(".side-scroll")?.classList?.contains("is-side-hydrating");
     const liveWillFlip = !sideScrollHydrating && liveChanged && !!liveBox._kR && !liveBox.hidden;
-    const recentStructWillFlip = !sideScrollHydrating && recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && listKeysChanged(recentBox, recentSpecs);
+    const recentStructWillFlip = !sideScrollHydrating && recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && recentSpecs.length <= 250 && listKeysChanged(recentBox, recentSpecs);
     if (shouldOpenLiveGroup) liveGroup.open = true;
     const sidePanelHidden = !!$(".app")?.classList?.contains?.("side-collapsed")
       && !$(".app")?.classList?.contains?.("side-open");
@@ -1323,8 +1340,8 @@
     if (activeRecentQuery) {
       syncRecentFindUI();
       if (recentCntEl) {
-        if (recentCntEl.hidden) recentCntEl.hidden = false;
-        setText(recentCntEl, String(recentMatchCount));
+        if (recentCntEl.hidden !== hideRecentFindCount) recentCntEl.hidden = hideRecentFindCount;
+        setText(recentCntEl, hideRecentFindCount ? "" : String(recentMatchCount));
       }
       if (recGrp && recGrp.hidden !== false) recGrp.hidden = false;
     } else {
@@ -1601,6 +1618,11 @@
   $("#rail-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#nav-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#recent-list").addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-act=load-all-workers]")) {
+      ev.preventDefault();
+      void loadAllWorkers({ force: true });
+      return;
+    }
     if (ev.target.closest("[data-act=recent-expand]")) {
       ev.preventDefault();
       extAll = !extAll; store.set("extAll", extAll);

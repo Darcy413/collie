@@ -2052,6 +2052,8 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   color: var(--fg-3); text-align: left; text-decoration: none; cursor: pointer;
 }
 .td-text .re.is-excerpt { border-left-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
+.td-text .re:not(.is-ext-quote) .re-who { color: var(--fg-2); font-weight: 500; }
+.td-text .re:not(.is-ext-quote):not(.is-excerpt) .re-who:not(:empty) + .re-snip { margin-inline-start: 6px; }
 .td-text .re.is-excerpt .re-who { flex: none; margin-right: 6px; color: var(--fg-2); font-weight: 500; }
 .td-text .re.is-excerpt .re-snip { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); }
 .td-text :is(button.re, a.re):is(:hover, :focus-visible) { border-left-color: var(--fg-3); color: var(--fg-2); }

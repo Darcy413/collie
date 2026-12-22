@@ -21,6 +21,7 @@
 @property --notes-shift { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --comp-pl { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @property --comp-pr { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --q-val { syntax: "<number>"; inherits: true; initial-value: 0; }
 @font-face {
   font-family: "Collie EmDash";
   src: local("PingFang SC"), local("Hiragino Sans GB"), local("Microsoft YaHei"), local("Noto Sans CJK SC");
@@ -9734,6 +9735,8 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   color: var(--fg-3); text-align: left; text-decoration: none; cursor: pointer;
 }
 .td-text .re.is-excerpt { border-left-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
+.td-text .re:not(.is-ext-quote) .re-who { color: var(--fg-2); font-weight: 500; }
+.td-text .re:not(.is-ext-quote):not(.is-excerpt) .re-who:not(:empty) + .re-snip { margin-inline-start: 6px; }
 .td-text .re.is-excerpt .re-who { flex: none; margin-right: 6px; color: var(--fg-2); font-weight: 500; }
 .td-text .re.is-excerpt .re-snip { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); }
 .td-text :is(button.re, a.re):is(:hover, :focus-visible) { border-left-color: var(--fg-3); color: var(--fg-2); }
@@ -14241,9 +14244,11 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 
 /* sidebar: 进行中 / 最近 show a few, the rest behind a light toggle row */
-.more-row { all: unset; box-sizing: border-box; display: flex; align-items: center; width: 100%; cursor: pointer; padding: 6px 10px 6px 42px; font-size: 12px; color: var(--fg-3); border-radius: 8px; }
+.more-row, .side-load-all-workers { all: unset; box-sizing: border-box; display: flex; align-items: center; width: 100%; cursor: pointer; padding: 6px 10px 6px 42px; font-size: 12px; color: var(--fg-3); border-radius: 8px; }
 .more-row:hover { color: var(--fg-2); background: var(--bg-3); }
-.more-row:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
+.side-load-all-workers:hover:not(:disabled) { color: var(--fg-2); background: transparent; }
+.side-load-all-workers:disabled { cursor: default; }
+.more-row:focus-visible, .side-load-all-workers:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
 
 /* a newer web app is on the hub */
 #update-bar { position: fixed; z-index: var(--z-update-bar); left: 50%; top: max(12px, env(safe-area-inset-top)); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: var(--shadow-sm, 0 2px 8px rgba(0,0,0,.15)); animation: toast-in .18s ease-out; }
@@ -26112,6 +26117,7 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
   .side.is-plan-a a.foot-status { gap: 6px; }
   .side.is-plan-a .foot-status-lbl { font-size: 12px; }
   .side.is-plan-a .foot-dev-sep { margin: 0 2px; }
+  .sf-quota-btn .q-ring-box { width: 20px; height: 20px; }
 }
 
 /* ── Custom assistant identity (#t17083) + Pals avatar sync (#t17085) ── */
@@ -26578,6 +26584,7 @@ img.av-bitmap { object-fit: cover; }
 }
 @media (forced-colors: active) {
   .hub-trig, .sr-hub-btn { border-color: CanvasText; background: Canvas; color: CanvasText; }
+  progress.q-ring { forced-color-adjust: none; --fill: CanvasText; --track: Canvas; }
 }
 #hub-switch-pop { width: min(256px, calc(100vw - 24px)); max-height: min(380px, calc(var(--vh, 100dvh) - 24px)); }
 .hsp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 3px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; color: var(--fg-3); flex: none; }
@@ -26601,6 +26608,23 @@ img.av-bitmap { object-fit: cover; }
 .hsp-ext svg { width: 12.5px; height: 12.5px; stroke-width: 1.7; }
 .hsp-manage { color: var(--fg-2); }
 .hsp-manage-chev { color: var(--fg-3); font-size: 13px; line-height: 1; }
+
+.q-ring-box { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; flex: none; pointer-events: none; }
+.q-ring { appearance: none; -webkit-appearance: none; --fill: var(--fg-2); --track: var(--line-2); --m: radial-gradient(transparent calc(50% - 2.1px), #000 calc(50% - 1.6px)); display: block; width: 100%; height: 100%; border: 0; border-radius: 50%; background: conic-gradient(var(--fill) calc(var(--q-val) * 1%), var(--track) 0); -webkit-mask-image: var(--m); mask-image: var(--m); }
+.q-ring::-webkit-progress-bar { display: none; }
+.q-ring::-webkit-progress-value { display: none; }
+.q-ring::-moz-progress-bar { display: none; }
+.q-ring.is-low { --fill: var(--attn); }
+.q-ring.is-exhausted { --fill: var(--danger); --track: color-mix(in srgb, var(--danger) 42%, transparent); }
+.q-ring-box:has(.is-exhausted:not(.is-fallback))::after { content: ""; position: absolute; width: 4px; height: 4px; border-radius: 50%; background: var(--danger); }
+.q-ring.is-fallback { --fill: var(--fg-3); --track: var(--line); }
+.cbar-quota-alert, .dispatch-quota { display: inline-flex; align-items: center; height: 24px; border: 0; background: none; font: 450 11.5px/1.2 var(--sans); font-variant-numeric: tabular-nums; cursor: pointer; }
+.cbar-quota-alert { gap: 5px; min-width: 0; max-width: min(220px, calc(100% - 84px)); padding: 0 6px; }
+.cbar-quota-alert, .dispatch-quota.is-low { color: var(--attn); }
+.cbar-quota-alert.is-exhausted, .dispatch-quota.is-exhausted { color: var(--danger); }
+.cqa-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: currentColor; opacity: .84; }
+.cqa-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dispatch-quota { flex: none; padding: 0 5px; color: var(--fg-3); }
 /* ─── Worker Execution Timeline & CoT (3-layer conversation flow) ─── */
 .thread,
 .wd-thread {

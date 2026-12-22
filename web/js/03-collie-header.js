@@ -1161,7 +1161,7 @@
     const scrollTop = pop.scrollTop || 0;
     pop.innerHTML = chpPopHtml(r, { pct, warn, doneNow, kindKey });
     pop.scrollTop = scrollTop;
-    try { window.__collieQuota?.syncTriggers?.(); } catch {}
+    try { window.__collieQuota?.syncTriggers ? window.__collieQuota.syncTriggers() : renderQuotaTriggersLite(); } catch {}
     if (activeSel) chpFocusEl(pop.querySelector(activeSel));
   }
 

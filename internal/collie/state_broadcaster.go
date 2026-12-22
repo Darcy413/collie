@@ -1278,6 +1278,7 @@ type broadcasterRunState struct {
 	lastEndedIdx       []EndedWorkerIndexEntry
 	lastEndedIdxJSON   []byte
 	lastEndedIdxHash   string
+	lastQuotaModelsKey string
 	lastStateBuilt     bool
 	lastStateReadID    string
 	lastStateWorkers   map[string]workerPaneDisplay
@@ -1638,9 +1639,11 @@ func (b *stateBroadcaster) refresh(
 	if kind == refreshQuota {
 		var hasQuota bool
 		var quotaJSON []byte
+		qctx := s.quotaBroadcastCtx()
+		rs.lastQuotaModelsKey = qctx.key
 		if qm := s.quotaMgr(); qm != nil {
 			if snap, ok := qm.CachedSnapshot(); ok {
-				s.attachRecentWorkerUsage(&snap, qm.nowTime())
+				s.attachQuotaBroadcastMeta(&snap, qm.nowTime(), qctx)
 				quotaJSON, _ = json.Marshal(snap)
 				hasQuota = true
 				b.quotaBuilds.Add(1)
@@ -1827,10 +1830,12 @@ func (b *stateBroadcaster) refresh(
 			}
 		}
 	}
-	if kind == refreshFull {
+	qctxQuota := s.quotaBroadcastCtx()
+	if kind == refreshFull || ((kind == refreshSuper || kind == refreshTick) && qctxQuota.key != rs.lastQuotaModelsKey) {
+		rs.lastQuotaModelsKey = qctxQuota.key
 		if qm := s.quotaMgr(); qm != nil {
 			if snap, ok := qm.CachedSnapshot(); ok {
-				s.attachRecentWorkerUsage(&snap, qm.nowTime())
+				s.attachQuotaBroadcastMeta(&snap, qm.nowTime(), qctxQuota)
 				quotaJSON, _ = json.Marshal(snap)
 				hasQuota = true
 				b.quotaBuilds.Add(1)

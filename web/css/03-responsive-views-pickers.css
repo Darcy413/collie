@@ -2683,9 +2683,11 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 
 /* sidebar: 进行中 / 最近 show a few, the rest behind a light toggle row */
-.more-row { all: unset; box-sizing: border-box; display: flex; align-items: center; width: 100%; cursor: pointer; padding: 6px 10px 6px 42px; font-size: 12px; color: var(--fg-3); border-radius: 8px; }
+.more-row, .side-load-all-workers { all: unset; box-sizing: border-box; display: flex; align-items: center; width: 100%; cursor: pointer; padding: 6px 10px 6px 42px; font-size: 12px; color: var(--fg-3); border-radius: 8px; }
 .more-row:hover { color: var(--fg-2); background: var(--bg-3); }
-.more-row:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
+.side-load-all-workers:hover:not(:disabled) { color: var(--fg-2); background: transparent; }
+.side-load-all-workers:disabled { cursor: default; }
+.more-row:focus-visible, .side-load-all-workers:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 35%, transparent); outline-offset: 1px; }
 
 /* a newer web app is on the hub */
 #update-bar { position: fixed; z-index: var(--z-update-bar); left: 50%; top: max(12px, env(safe-area-inset-top)); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: var(--shadow-sm, 0 2px 8px rgba(0,0,0,.15)); animation: toast-in .18s ease-out; }

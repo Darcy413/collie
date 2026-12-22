@@ -4099,6 +4099,10 @@
     resetCachedHydration();
     resetSnapshotReceiver();
     lastQuotaEtag = "";
+    quotaPendingEvent = null;
+    if (!quotaInited) renderQuotaTriggersLite();
+    allWk = { ok: false, p: null, list: null, err: false };
+    _allKnownWorkersCache = null;
     superPeersCache = null;
     superPeersFetchedAt = 0;
     apiEtags.delete("peers");
@@ -8243,7 +8247,11 @@
     const sideCollapsedHidden = box.id !== "rail-live"
       && !!$(".app")?.classList?.contains?.("side-collapsed")
       && !$(".app")?.classList?.contains?.("side-open");
-    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && gmLive());
+    const isBulkList = items.length > 250 || nodeMap.size > 250;
+    if (isBulkList && (!nodeMap.size || Math.abs(items.length - nodeMap.size) > 200)) {
+      box._keyedMap = null; box._html = fullHtml; box.innerHTML = fullHtml; return true;
+    }
+    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && !isBulkList && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
@@ -11992,7 +12000,7 @@
     const scrollTop = pop.scrollTop || 0;
     pop.innerHTML = chpPopHtml(r, { pct, warn, doneNow, kindKey });
     pop.scrollTop = scrollTop;
-    try { window.__collieQuota?.syncTriggers?.(); } catch {}
+    try { window.__collieQuota?.syncTriggers ? window.__collieQuota.syncTriggers() : renderQuotaTriggersLite(); } catch {}
     if (activeSel) chpFocusEl(pop.querySelector(activeSel));
   }
 
@@ -13953,26 +13961,43 @@
     }
     return typeof v === "string" ? v : "";
   }
-  var _allKnownWorkersCache = null;
+  var _allKnownWorkersCache = null, allWk = { ok: false, p: null, list: null, err: false };
+  function hasTruncatedEnded() {
+    return !allWk.ok && !window.__collieDemo && (!!sup?.ended_workers_truncated || (sup?.ended_workers_omitted || 0) > (sup?.ended_worker_index?.length || 0));
+  }
+  function loadAllWorkers(opts = {}) {
+    if (allWk.ok || (!opts.force && !hasTruncatedEnded())) return Promise.resolve(allWk.ok);
+    if (allWk.p) return allWk.p;
+    const seq = loginSeq, rr = () => { try { renderSessions(); window.__collieRefreshSearchResults?.(); } catch {} }, fail = () => { if (seq === loginSeq) allWk.err = true; return false; };
+    allWk.err = false;
+    const p = api("/api/super?workers=all").then((d) => {
+      if (seq !== loginSeq || !Array.isArray(d?.workers)) return fail();
+      allWk.list = d.workers.filter((w) => w?.ended);
+      allWk.ok = true; _allKnownWorkersCache = null;
+      return true;
+    }).catch(fail).finally(() => { if (allWk.p === p) allWk.p = null; if (seq === loginSeq) rr(); });
+    allWk.p = p;
+    if (opts.rerender !== false) rr();
+    return p;
+  }
   function allKnownWorkers() {
-    const ws = Array.isArray(sup?.workers) ? sup.workers : [];
-    const idx = Array.isArray(sup?.ended_worker_index) ? sup.ended_worker_index : [];
-    if (!idx.length) return ws;
-    if (_allKnownWorkersCache && _allKnownWorkersCache.wRef === ws && _allKnownWorkersCache.wLen === ws.length
-      && _allKnownWorkersCache.iRef === idx && _allKnownWorkersCache.iLen === idx.length) {
-      return _allKnownWorkersCache.list;
-    }
-    const list = ws.concat(idx.map((e) => {
-      if (!e || typeof e !== "object") return null;
-      const out = { ...e, ended: true, task_clipped: true, _indexOnly: true };
-      if (!out.session_key && out.session) {
-        out.session_key = JSON.stringify(["", out.machine || "", out.session]);
-      }
-      if (typeof out.created_at === "number") out.created_at = normalizeEndedIndexTs(out.created_at);
-      if (typeof out.ended_at === "number") out.ended_at = normalizeEndedIndexTs(out.ended_at);
-      return out;
-    }).filter(Boolean));
-    _allKnownWorkersCache = { wRef: ws, wLen: ws.length, iRef: idx, iLen: idx.length, list };
+    const ws = Array.isArray(sup?.workers) ? sup.workers : [], idx = Array.isArray(sup?.ended_worker_index) ? sup.ended_worker_index : [], extra = allWk.list?.length ? allWk.list : null;
+    if (!idx.length && !extra) return ws;
+    const c = _allKnownWorkersCache;
+    if (c && c.wRef === ws && c.wLen === ws.length && c.iRef === idx && c.iLen === idx.length && c.aRef === extra) return c.list;
+    const key = (w) => `${w?.name || ""}|${w?.created_at || ""}`, seen = extra ? new Set(ws.map(key)) : null;
+    const list = ws.concat(
+      extra ? extra.filter((w) => !seen.has(key(w)) && seen.add(key(w))) : [],
+      idx.map((e) => {
+        if (!e || typeof e !== "object") return null;
+        const out = { ...e, ended: true, task_clipped: true, _indexOnly: true };
+        if (!out.session_key && out.session) out.session_key = JSON.stringify(["", out.machine || "", out.session]);
+        if (typeof out.created_at === "number") out.created_at = normalizeEndedIndexTs(out.created_at);
+        if (typeof out.ended_at === "number") out.ended_at = normalizeEndedIndexTs(out.ended_at);
+        return seen && seen.has(key(out)) ? null : out;
+      }).filter(Boolean)
+    );
+    _allKnownWorkersCache = { wRef: ws, wLen: ws.length, iRef: idx, iLen: idx.length, aRef: extra, list };
     return list;
   }
   let _workerLookupCache = { ref: null, len: -1, byPane: new Map(), byName: new Map() };
@@ -30153,7 +30178,7 @@
     return { enabled: true, kind, model, machine, source: "dispatch" };
   }
   function syncQuotaContext() {
-    try { window.__collieQuota?.onContextChange?.(); } catch {}
+    try { if (window.__collieQuota?.onContextChange) window.__collieQuota?.onContextChange?.(); else renderQuotaTriggersLite(); } catch {}
   }
   function resetTargetOverride() {
     target = null;
@@ -35474,10 +35499,12 @@
       findInput.addEventListener("input", () => {
         if (recentFindIme.composing) return;
         recentFindQuery = findInput.value;
+        allWk.err = false;
         renderSessions();
       });
       findInput.addEventListener("compositionend", () => {
         recentFindQuery = findInput.value;
+        allWk.err = false;
         renderSessions();
       });
       findInput.addEventListener("keydown", (e) => {
@@ -35771,16 +35798,30 @@
       const html = `<li class="side-day-head" role="presentation" data-day="${esc(dayKey)}">${esc(dayLabel)}</li>`;
       specs.push({ key, sig: html, html });
     };
+    let hideRecentFindCount = false;
     if (activeRecentQuery) {
+      const parsedFind = parseTaskStatusPrefix(activeRecentQuery);
+      const groupFindByDay = !parsedFind.textQuery && (parsedFind.statusFilter === "ended" || parsedFind.statusFilter === "archived");
+      const trunc = hasTruncatedEnded();
+      if (parsedFind.textQuery && trunc && !allWk.p && !allWk.err) void loadAllWorkers({ rerender: false });
+      const busy = !!allWk.p;
+      const loadAllSpec = (b) => {
+        const h = `<li><button type="button" class="side-load-all-workers" data-act="load-all-workers"${b ? ' disabled aria-busy="true"' : ""}>${esc(tx(b ? "side.recentLoadingAll" : "side.recentLoadAllHistory", ""))}</button></li>`;
+        return { key: "__recent_load_all__", sig: h, html: h };
+      };
       const pool = collectSearchableTasks(wtMap, entries);
       const matches = scoreAndFilterTasks(pool, activeRecentQuery, { recentOnly: true });
       recentMatchCount = matches.length;
       if (!matches.length) {
-        const emptyHtml = `<li class="empty-hint">${esc(tx("side.recentFindEmpty", "没有匹配的任务"))}<button type="button" class="recent-empty-clear" data-act="recent-find-clear">${esc(tx("side.recentFindClear", "清空"))}</button></li>`;
-        recentSpecs = [{ key: "__recent_find_empty__", sig: emptyHtml, html: emptyHtml }];
+        if (busy || (groupFindByDay && trunc)) {
+          hideRecentFindCount = busy;
+          recentSpecs = [loadAllSpec(busy)];
+        } else {
+          const emptyHtml = `<li class="empty-hint">${esc(tx("side.recentFindEmpty", "没有匹配的任务"))}<button type="button" class="recent-empty-clear" data-act="recent-find-clear">${esc(tx("side.recentFindClear", "清空"))}</button></li>`;
+          recentSpecs = [{ key: "__recent_find_empty__", sig: emptyHtml, html: emptyHtml }];
+          if (trunc && allWk.err) recentSpecs.push(loadAllSpec(false));
+        }
       } else {
-        const parsedFind = parseTaskStatusPrefix(activeRecentQuery);
-        const groupFindByDay = !parsedFind.textQuery && (parsedFind.statusFilter === "ended" || parsedFind.statusFilter === "archived");
         recentSpecs = [];
         const seenFindDays = new Map();
         let lastFindDay = "";
@@ -35839,6 +35880,7 @@
         <span class="body"><div class="name"><span class="nm">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span>${metaHtml}</div><div class="sub">${highlightTermsHTML(subRaw, t.highlightQuery)}</div></span>${dotHtml}</a></li>`;
           recentSpecs.push({ key: "rf:" + t.key, sig: html, html });
         }
+        if (busy || (groupFindByDay && trunc)) recentSpecs.push(loadAllSpec(busy));
       }
     } else {
       const agyHistory = new Set(visibleExt.filter((e) => e.app === "Antigravity CLI").map(sessionKey).filter(Boolean));
@@ -35899,7 +35941,7 @@
     };
     const sideScrollHydrating = !!$(".side-scroll")?.classList?.contains("is-side-hydrating");
     const liveWillFlip = !sideScrollHydrating && liveChanged && !!liveBox._kR && !liveBox.hidden;
-    const recentStructWillFlip = !sideScrollHydrating && recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && listKeysChanged(recentBox, recentSpecs);
+    const recentStructWillFlip = !sideScrollHydrating && recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && recentSpecs.length <= 250 && listKeysChanged(recentBox, recentSpecs);
     if (shouldOpenLiveGroup) liveGroup.open = true;
     const sidePanelHidden = !!$(".app")?.classList?.contains?.("side-collapsed")
       && !$(".app")?.classList?.contains?.("side-open");
@@ -35934,8 +35976,8 @@
     if (activeRecentQuery) {
       syncRecentFindUI();
       if (recentCntEl) {
-        if (recentCntEl.hidden) recentCntEl.hidden = false;
-        setText(recentCntEl, String(recentMatchCount));
+        if (recentCntEl.hidden !== hideRecentFindCount) recentCntEl.hidden = hideRecentFindCount;
+        setText(recentCntEl, hideRecentFindCount ? "" : String(recentMatchCount));
       }
       if (recGrp && recGrp.hidden !== false) recGrp.hidden = false;
     } else {
@@ -36212,6 +36254,11 @@
   $("#rail-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#nav-peers")?.addEventListener("click", () => openPeerModal("auto"));
   $("#recent-list").addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-act=load-all-workers]")) {
+      ev.preventDefault();
+      void loadAllWorkers({ force: true });
+      return;
+    }
     if (ev.target.closest("[data-act=recent-expand]")) {
       ev.preventDefault();
       extAll = !extAll; store.set("extAll", extAll);
@@ -65901,131 +65948,108 @@
     }
   }
 
-  var quotaLoadPromise = null;
-  var quotaScriptPromise = null;
-  var quotaOpenSeq = 0;
-  var quotaInited = false;
-  var quotaPendingEvent = null;
+  var quotaLoadPromise = null, quotaScriptPromise = null, quotaOpenSeq = 0, quotaInited = false, quotaPendingEvent = null;
+  function qLitePick(snap, ctx, reqKind) {
+    if (reqKind && !ctx?.kind) return null;
+    if (snap.trigger && (!ctx?.source || ctx.source === "router")) return snap.trigger;
+    const as = snap.agents || [], ag = (ctx?.kind && as.find((a) => a?.status === "ok" && a.kind === ctx.kind)) || as.find((a) => a?.status === "ok");
+    let min = 101;
+    for (const p of ag?.pools || []) for (const w of p.windows || []) min = Math.min(min, w.over ? 0 : Math.max(0, Math.round(w.remaining_pct ?? 101)));
+    return min > 100 ? null : { min, level: !min ? "exhausted" : min < 20 ? "low" : "normal", kind: ag.kind || "", fallback: !!(ctx?.kind && ag.kind !== ctx.kind) };
+  }
+  function renderQuotaTriggersLite() {
+    if (quotaInited && window.__collieQuota?.syncTriggers) return;
+    const snap = quotaPendingEvent, rt = sup?.router;
+    const sum = snap ? qLitePick(snap, resolveActiveQuotaContext())
+      : (rt?.error?.code === "quota" ? { min: 0, level: "exhausted", kind: rt.quota_kind || rt.kind || "" } : null);
+    const dSum = snap && composerDispatchBarEnabled() ? (snap.dispatch_trigger || qLitePick(snap, resolveDispatchQuotaContext(), 1)) : null;
+    const show = !!sum, lv = sum?.level || "", fb = !!sum?.fallback, pct = show ? `${sum.min}%` : "";
+    const tip = `${tx("quota.title", "")}${show ? ` · ${sum.kind ? sum.kind + " " : ""}${pct}` : ""}`;
+    const setLv = (el, on, l) => { el.classList.toggle("is-low", on && l === "low"); el.classList.toggle("is-exhausted", on && l === "exhausted"); };
+    const set = (el, on, l, txt, t) => { if (!el) return; el.hidden = !on; setLv(el, on, l); if (txt !== null) el.textContent = on ? txt : ""; el.title = on ? t : ""; };
+    for (const id of ["#nav-quota", "#rail-quota"]) {
+      const btn = $(id), ring = $(id + "-ring");
+      if (!btn) continue;
+      btn.hidden = !show; btn.title = tip; btn.setAttribute("aria-label", tip); btn.classList.toggle("is-quota-fallback", fb);
+      if (ring) {
+        const v = show ? String(sum.min) : "0";
+        ring.classList.toggle("is-unknown", !show); ring.classList.toggle("is-fallback", show && fb); setLv(ring, show && !fb, lv);
+        ring.setAttribute("value", v); ring.style.setProperty("--q-val", v);
+      }
+    }
+    const dVis = !!(dSum && !dSum.fallback && dSum.scope !== "fallback"), dp = dVis ? `${dSum.min}%` : "", aVis = !dVis && show && !fb && sum.scope !== "all" && (lv === "low" || lv === "exhausted");
+    set($("#t-quota"), dVis, dSum?.level, dp, dp);
+    set($("#super-quota-alert"), aVis, lv, null, tip);
+    const cTxt = $("#super-quota-alert-text");
+    if (cTxt) cTxt.textContent = aVis ? tx(lv === "exhausted" ? "quota.composerExhausted" : "quota.composerLow", "", { pct }) : "";
+    const chp = $("#chp-quota-sub");
+    if (chp) { chp.textContent = show ? pct : tx("common.view", ""); setLv(chp, !fb, lv); chp.classList.toggle("is-fallback", fb); }
+  }
   function initQuotaIfLoaded() {
     if (!window.__collieQuota?.init) return false;
-    window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
+    window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext, deferRender: !!quotaPendingEvent });
     quotaInited = true;
-    if (quotaPendingEvent) {
-      const ev = quotaPendingEvent;
-      quotaPendingEvent = null;
-      try { window.__collieQuota?.onEvent?.(ev); } catch {}
-    }
+    if (quotaPendingEvent) { const ev = quotaPendingEvent; quotaPendingEvent = null; try { window.__collieQuota?.onEvent?.(ev); } catch {} }
     return true;
   }
   function handleQuotaSSEEvent(parsed) {
-    if (quotaInited && window.__collieQuota?.onEvent) {
-      window.__collieQuota.onEvent(parsed);
-      return;
-    }
+    const q = window.__collieQuota;
+    if (quotaInited && q?.onEvent) { q.onEvent(parsed); return; }
     quotaPendingEvent = parsed;
-    if (window.__collieQuota?.onEvent && isQuotaStyleReady()) {
-      initQuotaIfLoaded();
-    }
+    if (q?.onEvent && isQuotaStyleReady()) { initQuotaIfLoaded(); return; }
+    renderQuotaTriggersLite();
   }
-  function isQuotaStyleReady() {
-    const existing = document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
-    return !!(existing && (existing.dataset?.loaded === "1" || existing.sheet));
-  }
+  const findQuotaLink = () => document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
+  const isQuotaStyleReady = () => { const el = findQuotaLink(); return !!(el && (el.dataset?.loaded === "1" || el.sheet)); };
   function loadQuotaStyle(url) {
-    const existing = document.querySelector?.('link[rel="stylesheet"][data-quota-css], link[rel="stylesheet"][href*="quota.css"]');
-    if (existing) {
-      if (existing.dataset?.loaded === "1" || existing.sheet) return Promise.resolve();
-      return new Promise((resolve, reject) => {
-        existing.addEventListener("load", () => { if (existing.dataset) existing.dataset.loaded = "1"; resolve(); }, { once: true });
-        existing.addEventListener("error", () => {
-          try { existing.remove?.(); } catch {}
-          reject(new Error("quota.css failed"));
-        }, { once: true });
-      });
-    }
+    const existing = findQuotaLink();
+    if (existing && (existing.dataset?.loaded === "1" || existing.sheet)) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = url;
-      if (link.dataset) link.dataset.quotaCss = "1";
+      const link = existing || document.createElement("link");
+      if (!existing) { link.rel = "stylesheet"; link.href = url; if (link.dataset) link.dataset.quotaCss = "1"; }
       link.addEventListener("load", () => { if (link.dataset) link.dataset.loaded = "1"; resolve(); }, { once: true });
-      link.addEventListener("error", () => {
-        try { link.remove?.(); } catch {}
-        reject(new Error("quota.css failed"));
-      }, { once: true });
-      const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
-      if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
-      else (document.head || document.documentElement).appendChild(link);
+      link.addEventListener("error", () => { try { link.remove?.(); } catch {} reject(new Error("quota.css failed")); }, { once: true });
+      if (!existing) {
+        const customLink = document.querySelector?.('link[rel="stylesheet"][href*="custom.css"]');
+        if (customLink?.parentNode) customLink.parentNode.insertBefore(link, customLink);
+        else (document.head || document.documentElement).appendChild(link);
+      }
     });
   }
   function loadQuotaScript(url) {
     if (window.__collieQuota?.open) return Promise.resolve(window.__collieQuota);
     if (quotaScriptPromise) return quotaScriptPromise;
     const sp = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = url;
-      script.async = true;
-      script.addEventListener("load", () => {
-        if (window.__collieQuota?.open) resolve(window.__collieQuota);
-        else {
-          try { script.remove?.(); } catch {}
-          reject(new Error("quota.js unavailable"));
-        }
-      }, { once: true });
-      script.addEventListener("error", () => {
-        try { script.remove?.(); } catch {}
-        reject(new Error("quota.js failed"));
-      }, { once: true });
-      (document.head || document.body || document.documentElement).appendChild(script);
-    }).finally(() => {
-      if (quotaScriptPromise === sp) quotaScriptPromise = null;
-    });
-    quotaScriptPromise = sp;
-    return sp;
+      const s = document.createElement("script");
+      s.src = url; s.async = true;
+      const fail = () => { try { s.remove?.(); } catch {} reject(new Error("quota.js failed")); };
+      s.addEventListener("load", () => (window.__collieQuota?.open ? resolve(window.__collieQuota) : fail()), { once: true });
+      s.addEventListener("error", fail, { once: true });
+      (document.head || document.body || document.documentElement).appendChild(s);
+    }).finally(() => { if (quotaScriptPromise === sp) quotaScriptPromise = null; });
+    return (quotaScriptPromise = sp);
   }
   function ensureQuotaLoaded() {
-    if (window.__collieQuota?.open && isQuotaStyleReady()) {
-      if (!quotaInited) initQuotaIfLoaded();
-      return Promise.resolve(window.__collieQuota);
-    }
+    if (window.__collieQuota?.open && isQuotaStyleReady()) { if (!quotaInited) initQuotaIfLoaded(); return Promise.resolve(window.__collieQuota); }
     if (quotaLoadPromise) return quotaLoadPromise;
-    const cssUrl = versionedLazyAssetUrl("quota.css", "css");
-    const jsUrl = versionedLazyAssetUrl("quota.js", "js");
-    const p = Promise.all([loadQuotaStyle(cssUrl), loadQuotaScript(jsUrl)])
+    const p = Promise.all([loadQuotaStyle(versionedLazyAssetUrl("quota.css", "css")), loadQuotaScript(versionedLazyAssetUrl("quota.js", "js"))])
       .then(([, apiObj]) => {
         const q = apiObj || window.__collieQuota;
-        if (!q?.open) throw new Error("quota unavailable");
-        if (!isQuotaStyleReady()) throw new Error("quota.css failed");
+        if (!q?.open || !isQuotaStyleReady()) throw new Error("quota unavailable");
         if (!quotaInited) initQuotaIfLoaded();
         return q;
-      })
-      .finally(() => {
-        if (quotaLoadPromise === p) quotaLoadPromise = null;
-      });
-    quotaLoadPromise = p;
-    return p;
+      }).finally(() => { if (quotaLoadPromise === p) quotaLoadPromise = null; });
+    return (quotaLoadPromise = p);
   }
   function openQuotaPopover(triggerEl) {
-    if (window.__collieQuota?.open && isQuotaStyleReady()) {
-      if (!quotaInited) initQuotaIfLoaded();
-      window.__collieQuota.open(triggerEl);
-      return Promise.resolve(true);
-    }
+    if (window.__collieQuota?.open && isQuotaStyleReady()) { if (!quotaInited) initQuotaIfLoaded(); window.__collieQuota.open(triggerEl); return Promise.resolve(true); }
     const seq = ++quotaOpenSeq;
-    return ensureQuotaLoaded().then(() => {
-      if (seq !== quotaOpenSeq) return false;
-      window.__collieQuota?.open?.(triggerEl);
-      return true;
-    }).catch(() => {
-      if (seq === quotaOpenSeq) {
-        toast(tx("common.quotaLoadFailed", "订阅额度组件加载失败，请重试"), "attn");
-      }
-      return false;
-    });
+    return ensureQuotaLoaded().then(() => (seq === quotaOpenSeq ? (window.__collieQuota?.open?.(triggerEl), true) : false))
+      .catch(() => { if (seq === quotaOpenSeq) toast(tx("common.quotaLoadFailed", ""), "attn"); return false; });
   }
   for (const qSel of ["#nav-quota", "#rail-quota", "#t-quota", "#super-quota-alert"]) {
     $(qSel)?.addEventListener("click", (e) => {
-      if (window.__collieQuota?.open && quotaInited && isQuotaStyleReady()) return;
+      if (quotaInited && window.__collieQuota?.open && isQuotaStyleReady()) return;
       e.preventDefault();
       openQuotaPopover(e.currentTarget);
     });
@@ -66793,7 +66817,10 @@
     try { renderNotebook(); } catch {}
     try { syncDrawerBackButtons(); } catch {}
     if (activeWorkerKey) try { syncWorkerDrawerMeta({ skipThreadRedraw: true }); } catch {}
-    try { window.__collieQuota?.onLangChange?.(); } catch {}
+    try {
+      if (window.__collieQuota?.onLangChange) window.__collieQuota.onLangChange();
+      else renderQuotaTriggersLite();
+    } catch {}
     try { window.__collieShareCard?.onLangChange?.(); } catch {}
     try { $$("select").forEach((s) => syncPick(s)); } catch {}
     if (view === "prefs") {
