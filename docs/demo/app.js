@@ -3149,7 +3149,12 @@
           if (p.get("state_etag")) prevEtags.state = p.get("state_etag");
         }
       } catch {}
-      lastRaw = Object.create(null);
+      const curTags = currentEtags();
+      const keptRaw = Object.create(null);
+      for (const k of Object.keys(lastRaw)) {
+        if (curTags[k] && lastRaw[k]?.lid === curTags[k]) keptRaw[k] = lastRaw[k];
+      }
+      lastRaw = keptRaw;
       const cur = new EventSource(url);
       es = cur;
       readyState = typeof cur.readyState === "number" ? cur.readyState : CONNECTING;
@@ -3159,15 +3164,16 @@
           if (closed || !leader || es !== cur) return;
           lastActivityAt = Date.now();
           const data = typeof e?.data === "string" ? e.data : "";
-          const lid = e?.lastEventId ? String(e.lastEventId) : "";
+          const rawLid = (evType !== "quota" && e?.lastEventId) ? String(e.lastEventId) : "";
           const prev = prevEtags[evType] || "";
           const slim = evType === "super" && SLIM_SUPER_RE.test(data);
+          // Apply locally first so Leader's state is authoritative before any sync-req.
+          emitLocal(evType, { type: evType, data, lastEventId: rawLid });
+          const lid = rawLid || currentEtags()[evType] || "";
           if (evType !== "ping") {
             lastRaw[evType] = { data, lid, slim };
             if (lid) prevEtags[evType] = lid;
           }
-          // Apply locally first so Leader's state is authoritative before any sync-req.
-          emitLocal(evType, { type: evType, data, lastEventId: lid });
           safePost({ t: "ev", id: tabId, ep: epoch, ev: evType, data, lid, prev, slim });
         });
       }
@@ -3234,10 +3240,13 @@
       for (const evType of eventTypes) {
         if (evType === "ping") continue;
         const rec = lastRaw[evType];
-        const curEtag = rec?.lid || myEtags[evType] || "";
+        const myEtag = myEtags[evType] || "";
+        const recEtag = rec?.lid || "";
+        const curEtag = myEtag || recEtag;
         const peerEtag = typeof reqEtags[evType] === "string" ? reqEtags[evType] : "";
         if (!msg.force && (curEtag ? peerEtag === curEtag : !rec)) continue;
-        if (rec?.data) {
+        const recFresh = !!(rec?.data && (!myEtag || (recEtag && recEtag === myEtag)));
+        if (recFresh) {
           let payload = rec.data, full = !rec.slim;
           if (rec.slim && expandSnapshot) {
             try {
@@ -3398,6 +3407,9 @@
             if (!mine || !prev || mine !== prev) { requestSync(true); return; }
           }
           emitLocal(evType, { type: evType, data, lastEventId: lid });
+          if (evType && evType !== "ping") {
+            lastRaw[evType] = { data, lid: lid || currentEtags()[evType] || "", slim: !!msg.slim };
+          }
           return;
         }
         case "err": {
@@ -3439,8 +3451,11 @@
             for (const snap of msg.snapshots) {
               if (!snap || typeof snap.data !== "string" || !snap.ev) continue;
               const lid = typeof snap.lid === "string" ? snap.lid : "";
-              if (lid && mine[snap.ev] === lid && snap.ev !== "quota") continue;
+              if (lid && mine[snap.ev] === lid) continue;
               emitLocal(snap.ev, { type: snap.ev, data: snap.data, lastEventId: lid });
+              if (snap.ev !== "ping") {
+                lastRaw[snap.ev] = { data: snap.data, lid: lid || currentEtags()[snap.ev] || "", slim: false };
+              }
             }
           }
           if (msg.needRest && onNeedResync) try { onNeedResync("sse-sync"); } catch {}
@@ -3579,6 +3594,13 @@
   let wdStreamRetryAttempt = 0;
   let bgAuxReleaseTimer = 0;
   let pendingSseResync = false;
+  let lastQuotaEtag = "";
+  function sseDataTag(raw) {
+    if (typeof raw !== "string" || !raw) return "";
+    let h = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 0x01000193) >>> 0;
+    return "h:" + h.toString(36) + ":" + raw.length.toString(36);
+  }
   const AUX_STREAM_BG_RELEASE_MS = 5000;
   let loginPairFailed = false;
   const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
@@ -3826,6 +3848,7 @@
     clearSnapCache();
     resetCachedHydration();
     resetSnapshotReceiver();
+    lastQuotaEtag = "";
     superPeersCache = null;
     superPeersFetchedAt = 0;
     apiEtags.delete("peers");
@@ -4058,18 +4081,23 @@
   }
   function connectHub(h) {
     let r = remote.get(h.key);
-    if (!r) { r = { state: tagState({}, h, false) }; remote.set(h.key, r); }
+    if (!r) { r = { state: tagState({}, h, false), etag: "" }; remote.set(h.key, r); }
+    else if (r.url && r.url !== h.url) { r.online = false; r.etag = ""; r.raw = null; }
     closeRemoteHub(r);
     const es = r.es = createSharedEventSource({
       channelKey: "remote:" + h.key,
       eventTypes: ["ping", "state"],
       buildUrl: () => esURL("/api/events", h),
+      getEtags: () => ({ state: r.online ? (r.etag || "") : "" }),
     });
     es.addEventListener("state", (e) => {
       if (r.es !== es) return;
       if (r.goneTimer) { clearTimeout(r.goneTimer); r.goneTimer = 0; }
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      r.raw = parsed;
       r.online = true;
-      try { r.raw = JSON.parse(e.data); } catch { return; }
+      r.etag = e.lastEventId ? String(e.lastEventId) : sseDataTag(e.data);
       r.state = tagState(r.raw, h, true);
       remoteChanged();
     });
@@ -4081,6 +4109,7 @@
         r.goneTimer = 0;
         if (r.es !== es) return;
         r.online = false;
+        r.etag = "";
         r.state = tagState({ ...(r.raw || {}), agents: [], shells: [] }, h, false);
         remoteChanged();
       }, 8000);
@@ -4870,6 +4899,7 @@
       getEtags: () => ({
         super: liveSuperSynced ? (apiEtags.get("super") || "") : "",
         state: localState?.ok ? (apiEtags.get("state") || "") : "",
+        quota: lastQuotaEtag,
       }),
       expandSnapshot: expandMainSSESnapshot,
       onNeedResync: (reason) => {
@@ -4957,7 +4987,10 @@
     ev.addEventListener("quota", (e) => {
       if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
-      try { window.__collieQuota?.onEvent?.(JSON.parse(e.data)); } catch {}
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      lastQuotaEtag = sseDataTag(e.data);
+      try { window.__collieQuota?.onEvent?.(parsed); } catch {}
     });
     ev.onopen = () => {
       if (liveEv !== ev) return;
@@ -52817,10 +52850,10 @@
         fileScrim.hidden = false;
       }
     }
-    if (!desktopMode && !hadFile) {
-      if (wasHidden && !mobileSwap && !opts.immediate) {
+    if (!desktopMode && !hadFile && !opts.immediate) {
+      if (wasHidden && !mobileSwap) {
         playMobileSheetOpen(pane, closingSideOverlay ? null : fileScrim);
-      } else if (!wasHidden && !mobileSwap && !opts.immediate) {
+      } else if (!wasHidden && !mobileSwap) {
         playMobileSheetOpen(pane, closingSideOverlay ? null : fileScrim, { resume: true });
       } else {
         promoteSheetWillChange(pane, "transform", 340);
@@ -52838,10 +52871,10 @@
     syncFileWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW, fromDrawer: true });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && !opts.immediate && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     let glided = false;
-    if (mobileSwap && !hadFile) {
+    if (mobileSwap && !hadFile && !opts.immediate) {
       playMobileSheetSwap(pane, opts.restoring ? "return" : "drill");
     } else if (!hadFile && desktopMode && !opts.immediate) {
       if (!wasAnyDrawer) {
@@ -54090,7 +54123,7 @@
       return;
     }
     const isManualDesktopSideToggle = !opts.fromNotebook && !opts.skipPersist && !isOverlaySidebarViewport();
-    const wideDrawerActive = isAnyRightDrawerOpen() && isWideNotesViewport();
+    const wideDrawerActive = view === "collie" && isAnyRightDrawerOpen() && isWideNotesViewport();
     const hadLeftDockedNotes = isLeftDockedNotesOpen(col);
     if (!opts.fromNotebook && (!want || !opts.skipPersist)) {
       sidebarAutoCollapsedByNotes = false;
@@ -55373,10 +55406,10 @@
     const blockedByDrawer = hasRightDrawer && !wideNotes;
     const blockedByPopover = hasTopRightOverlay();
     if (view !== "collie" && wideNotes) {
-      clearNotesSlotMotion();
+      stopNotebookTransition();
       sidePaneOverlay = ""; notesOpen = false;
       document.body?.classList?.toggle("collie-has-notes", false);
-      if (!hasRightDrawer && sidebarAutoCollapsedByNotes && !isOverlaySidebarViewport()) {
+      if (sidebarAutoCollapsedByNotes && !isOverlaySidebarViewport()) {
         sidebarAutoCollapsedByNotes = false;
         if (sideCollapsed) setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true });
       }
@@ -55928,7 +55961,7 @@
     }
   }
   _onSideExpandCloseNotebook = (opts = {}) => {
-    if (!isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
+    if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
     syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx });
   };
   _onSideCollapseRecallNotebook = (opts = {}) => {
@@ -59766,11 +59799,11 @@
     const wasHidden = !!wdDrawer.hidden;
     if (wasHidden) wdDrawer.hidden = false;
     if ("inert" in wdDrawer) wdDrawer.inert = false;
-    if (!desktopMode && !hadWorker) {
+    if (!desktopMode && !hadWorker && !opts.immediate) {
       const openScrim = (handoffScrim || closingSideOverlay) ? null : wdScrim;
-      if (wasHidden && !mobileSwap && !opts.immediate) {
+      if (wasHidden && !mobileSwap) {
         playMobileSheetOpen(wdDrawer, openScrim);
-      } else if (!wasHidden && !mobileSwap && !opts.immediate) {
+      } else if (!wasHidden && !mobileSwap) {
         playMobileSheetOpen(wdDrawer, openScrim, { resume: true });
       } else {
         promoteSheetWillChange(wdDrawer, "transform", 340);
@@ -59778,7 +59811,7 @@
       }
     }
     let preStaged = "";
-    const workerStageKind = (!hadWorker && desktopMode)
+    const workerStageKind = (!hadWorker && !opts.immediate && desktopMode)
       ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
       : "";
     if (workerStageKind) {
@@ -59796,7 +59829,7 @@
     syncWorkerWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadWorker && desktopMode, sideW: preSideW, fromDrawer: true });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadWorker && !opts.immediate && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     wdDrawer._onDesktopGlideSettled = null;
     const onWdOpenPostGlide = () => {
@@ -59805,27 +59838,25 @@
       if (cb) cb();
     };
     let glided = false;
-    if (mobileSwap && !hadWorker) {
+    if (mobileSwap && !hadWorker && !opts.immediate) {
       playMobileSheetSwap(wdDrawer, opts.restoring ? "return" : "drill");
-    } else if (!hadWorker) {
+    } else if (!hadWorker && !opts.immediate && desktopMode) {
       if (!wasAnyDrawer) {
         glided = runDesktopDrawerGlide({
           kind: "open", drawerEl: wdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap,
           sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide,
         });
-        if (!glided && desktopMode && !opts.immediate) playDrawerTransition(wdDrawer, false);
+        if (!glided) playDrawerTransition(wdDrawer, false);
       } else {
         if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide });
         else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide });
-        if (desktopMode && !opts.immediate) playDrawerTransition(wdDrawer, true);
+        playDrawerTransition(wdDrawer, true);
       }
-      if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
-      if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
-      if (desktopMode && lockSnap && view === "collie") {
-        beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
-      }
-    } else if (preStaged) {
-      clearPreStagedDesktopDrawer(appEl, preStaged);
+    }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && !hadWorker && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
+    if (!hadWorker && desktopMode && lockSnap && view === "collie") {
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     syncWorkerDrawerMeta({ skipThreadRedraw: true });
     syncWorkerSendBtn();
@@ -61318,6 +61349,51 @@
     if (!m[4].trim() || afterCols >= 5) return markerEnd + 1;
     return markerEnd + afterCols;
   }
+  function isMarkdownFenceInfo(info) {
+    const tag = String(info || "").trim().split(/[\s{:]/)[0].toLowerCase().replace(/^language-/, "");
+    return tag === "markdown" || tag === "md" || tag === "mdx";
+  }
+  function matchNestedFenceOpen(line, fenceCh, minLen, maxIndent) {
+    const om = String(line || "").match(/^([ \t]*)(`{3,}|~{3,})(.+)$/);
+    if (!om) return null;
+    if (om[2][0] !== fenceCh || om[2].length < minLen) return null;
+    if (measureMdIndent(om[1]) > maxIndent) return null;
+    const nestedInfo = om[3];
+    if (!nestedInfo.trim()) return null;
+    if (fenceCh === "`" && nestedInfo.includes("`")) return null;
+    return { len: om[2].length, isMd: isMarkdownFenceInfo(nestedInfo) };
+  }
+  function scanFencedBlockEnd(lines, openIdx, indent, fenceCh, fenceLen, info, streaming = false) {
+    const maxCloseIndent = Math.max(3, indent);
+    const isMdFence = isMarkdownFenceInfo(info);
+    const nestedStack = [];
+    let firstSkippedClose = -1;
+    let j = openIdx + 1;
+    for (; j < lines.length; j++) {
+      const cur = lines[j];
+      if (isMdFence) {
+        const top = nestedStack.length ? nestedStack[nestedStack.length - 1] : null;
+        if (!top || top.isMd) {
+          const nestedOpen = matchNestedFenceOpen(cur, fenceCh, top ? top.len : fenceLen, maxCloseIndent);
+          if (nestedOpen) {
+            nestedStack.push(nestedOpen);
+            continue;
+          }
+        }
+      }
+      const cm = cur.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
+      if (cm && cm[2][0] === fenceCh && measureMdIndent(cm[1]) <= maxCloseIndent) {
+        if (nestedStack.length > 0) {
+          if (firstSkippedClose < 0 && cm[2].length >= fenceLen) firstSkippedClose = j;
+          if (cm[2].length >= nestedStack[nestedStack.length - 1].len) nestedStack.pop();
+          continue;
+        }
+        if (cm[2].length >= fenceLen) break;
+      }
+    }
+    if (j >= lines.length && !streaming && firstSkippedClose >= 0) return firstSkippedClose;
+    return j;
+  }
   function stripFencedBlocks(src, replacement = " ") {
     const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
     const out = [];
@@ -61332,13 +61408,7 @@
         const info = m[3];
         const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
         if (indent <= allowedIndent && !(fenceCh === "`" && info.includes("`"))) {
-          const maxCloseIndent = Math.max(3, indent);
-          let j = i + 1;
-          while (j < lines.length) {
-            const cm = lines[j].match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
-            if (cm && cm[2][0] === fenceCh && cm[2].length >= fenceLen && measureMdIndent(cm[1]) <= maxCloseIndent) break;
-            j++;
-          }
+          const j = scanFencedBlockEnd(lines, i, indent, fenceCh, fenceLen, info, false);
           if (replacement) out.push(replacement);
           i = j;
           continue;
@@ -61530,20 +61600,6 @@
     }
     return renderCodeBlock(info, raw);
   }
-  function isMarkdownFenceInfo(info) {
-    const tag = String(info || "").trim().split(/[\s{:]/)[0].toLowerCase().replace(/^language-/, "");
-    return tag === "markdown" || tag === "md" || tag === "mdx";
-  }
-  function matchNestedFenceOpen(line, fenceCh, minLen, maxIndent) {
-    const om = String(line || "").match(/^([ \t]*)(`{3,}|~{3,})(.+)$/);
-    if (!om) return null;
-    if (om[2][0] !== fenceCh || om[2].length < minLen) return null;
-    if (measureMdIndent(om[1]) > maxIndent) return null;
-    const nestedInfo = om[3];
-    if (!nestedInfo.trim()) return null;
-    if (fenceCh === "`" && nestedInfo.includes("`")) return null;
-    return { len: om[2].length, isMd: isMarkdownFenceInfo(nestedInfo) };
-  }
   function extractFencedBlocks(text, blocks, inlineFn = null, opts = null) {
     const lines = String(text || "").split("\n");
     const out = [];
@@ -61563,41 +61619,9 @@
         const info = m[3];
         const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
         if (indent <= allowedIndent && !(fenceCh === "`" && info.includes("`"))) {
-          const maxCloseIndent = Math.max(3, indent);
-          const isMdFence = isMarkdownFenceInfo(info);
+          const j = scanFencedBlockEnd(lines, i, indent, fenceCh, fenceLen, info, !!opts?.streaming);
           const bodyLines = [];
-          const nestedStack = [];
-          let firstSkippedClose = -1;
-          let j = i + 1;
-          for (; j < lines.length; j++) {
-            const cur = lines[j];
-            if (isMdFence) {
-              const top = nestedStack.length ? nestedStack[nestedStack.length - 1] : null;
-              if (!top || top.isMd) {
-                const nestedOpen = matchNestedFenceOpen(cur, fenceCh, top ? top.len : fenceLen, maxCloseIndent);
-                if (nestedOpen) {
-                  nestedStack.push(nestedOpen);
-                  bodyLines.push(stripMdIndent(cur, indent));
-                  continue;
-                }
-              }
-            }
-            const cm = cur.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
-            if (cm && cm[2][0] === fenceCh && measureMdIndent(cm[1]) <= maxCloseIndent) {
-              if (nestedStack.length > 0) {
-                if (firstSkippedClose < 0 && cm[2].length >= fenceLen) firstSkippedClose = j;
-                if (cm[2].length >= nestedStack[nestedStack.length - 1].len) nestedStack.pop();
-                bodyLines.push(stripMdIndent(cur, indent));
-                continue;
-              }
-              if (cm[2].length >= fenceLen) break;
-            }
-            bodyLines.push(stripMdIndent(cur, indent));
-          }
-          if (j >= lines.length && !opts?.streaming && firstSkippedClose >= 0) {
-            j = firstSkippedClose;
-            bodyLines.length = firstSkippedClose - (i + 1);
-          }
+          for (let k = i + 1; k < j; k++) bodyLines.push(stripMdIndent(lines[k], indent));
           const isOpenFence = j >= lines.length;
           if (
             isOpenFence &&

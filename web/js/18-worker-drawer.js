@@ -3063,11 +3063,11 @@
     const wasHidden = !!wdDrawer.hidden;
     if (wasHidden) wdDrawer.hidden = false;
     if ("inert" in wdDrawer) wdDrawer.inert = false;
-    if (!desktopMode && !hadWorker) {
+    if (!desktopMode && !hadWorker && !opts.immediate) {
       const openScrim = (handoffScrim || closingSideOverlay) ? null : wdScrim;
-      if (wasHidden && !mobileSwap && !opts.immediate) {
+      if (wasHidden && !mobileSwap) {
         playMobileSheetOpen(wdDrawer, openScrim);
-      } else if (!wasHidden && !mobileSwap && !opts.immediate) {
+      } else if (!wasHidden && !mobileSwap) {
         playMobileSheetOpen(wdDrawer, openScrim, { resume: true });
       } else {
         promoteSheetWillChange(wdDrawer, "transform", 340);
@@ -3075,7 +3075,7 @@
       }
     }
     let preStaged = "";
-    const workerStageKind = (!hadWorker && desktopMode)
+    const workerStageKind = (!hadWorker && !opts.immediate && desktopMode)
       ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
       : "";
     if (workerStageKind) {
@@ -3093,7 +3093,7 @@
     syncWorkerWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadWorker && desktopMode, sideW: preSideW, fromDrawer: true });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadWorker && !opts.immediate && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     wdDrawer._onDesktopGlideSettled = null;
     const onWdOpenPostGlide = () => {
@@ -3102,27 +3102,25 @@
       if (cb) cb();
     };
     let glided = false;
-    if (mobileSwap && !hadWorker) {
+    if (mobileSwap && !hadWorker && !opts.immediate) {
       playMobileSheetSwap(wdDrawer, opts.restoring ? "return" : "drill");
-    } else if (!hadWorker) {
+    } else if (!hadWorker && !opts.immediate && desktopMode) {
       if (!wasAnyDrawer) {
         glided = runDesktopDrawerGlide({
           kind: "open", drawerEl: wdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap,
           sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide,
         });
-        if (!glided && desktopMode && !opts.immediate) playDrawerTransition(wdDrawer, false);
+        if (!glided) playDrawerTransition(wdDrawer, false);
       } else {
         if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide });
         else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: wdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onWdOpenPostGlide });
-        if (desktopMode && !opts.immediate) playDrawerTransition(wdDrawer, true);
+        playDrawerTransition(wdDrawer, true);
       }
-      if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
-      if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
-      if (desktopMode && lockSnap && view === "collie") {
-        beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
-      }
-    } else if (preStaged) {
-      clearPreStagedDesktopDrawer(appEl, preStaged);
+    }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && !hadWorker && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
+    if (!hadWorker && desktopMode && lockSnap && view === "collie") {
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     syncWorkerDrawerMeta({ skipThreadRedraw: true });
     syncWorkerSendBtn();

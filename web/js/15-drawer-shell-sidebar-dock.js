@@ -2109,10 +2109,10 @@
         fileScrim.hidden = false;
       }
     }
-    if (!desktopMode && !hadFile) {
-      if (wasHidden && !mobileSwap && !opts.immediate) {
+    if (!desktopMode && !hadFile && !opts.immediate) {
+      if (wasHidden && !mobileSwap) {
         playMobileSheetOpen(pane, closingSideOverlay ? null : fileScrim);
-      } else if (!wasHidden && !mobileSwap && !opts.immediate) {
+      } else if (!wasHidden && !mobileSwap) {
         playMobileSheetOpen(pane, closingSideOverlay ? null : fileScrim, { resume: true });
       } else {
         promoteSheetWillChange(pane, "transform", 340);
@@ -2130,10 +2130,10 @@
     syncFileWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW, fromDrawer: true });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && !opts.immediate && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     let glided = false;
-    if (mobileSwap && !hadFile) {
+    if (mobileSwap && !hadFile && !opts.immediate) {
       playMobileSheetSwap(pane, opts.restoring ? "return" : "drill");
     } else if (!hadFile && desktopMode && !opts.immediate) {
       if (!wasAnyDrawer) {
@@ -3382,7 +3382,7 @@
       return;
     }
     const isManualDesktopSideToggle = !opts.fromNotebook && !opts.skipPersist && !isOverlaySidebarViewport();
-    const wideDrawerActive = isAnyRightDrawerOpen() && isWideNotesViewport();
+    const wideDrawerActive = view === "collie" && isAnyRightDrawerOpen() && isWideNotesViewport();
     const hadLeftDockedNotes = isLeftDockedNotesOpen(col);
     if (!opts.fromNotebook && (!want || !opts.skipPersist)) {
       sidebarAutoCollapsedByNotes = false;

@@ -477,6 +477,10 @@ const hook = [
   "    renderCollieThreadsMenu: () => renderCollieThreadsMenu(),",
   "    openThreadDrawer: (r, a, f, o) => openThreadDrawer(r, a, f, o),",
   "    closeThreadDrawer: (o) => closeThreadDrawer(o),",
+  "    showFilePane: (o) => showFilePane(o),",
+  "    closeFilePane: (o) => closeFilePane(o),",
+  "    openWorkerDrawer: (o) => openWorkerDrawer(o),",
+  "    closeWorkerDrawer: (o) => closeWorkerDrawer(o),",
   "    setThreadWide: (w) => setThreadWide(w),",
   "    getNotesOpen: () => notesOpen,",
   "    getSideCollapsed: () => sideCollapsed,",
@@ -875,6 +879,98 @@ assert.equal(N.getActiveThreadRoot(), "e40", "390px mobile dropdown switches dra
   assert.equal(CN.getSideCollapsed(), false, "cold boot respects persisted sidebar pref on first drawer open");
   assert.equal(CN.getNotesOpen(), false, "cold boot hides Notebook during drawer when sidebar pref is persisted");
   assert.equal(CN.getSidePanePref(), "threads", "cold boot preserves sidePanePref");
+}
+
+// 6) File drawer across route leave + File/Worker !opts.immediate guards
+{
+  win.innerWidth = 1920;
+  asyncMotion = false;
+  reducedMotionMock = false;
+  store.delete("collie.sideCollapsed");
+  store.delete("collie.drawerLeftSlot");
+  N.closeThreadDrawer({ immediate: true });
+  N.closeWorkerDrawer({ immediate: true });
+  N.closeFilePane({ immediate: true });
+  N.setView("collie");
+  N.setDrawerLeftSlot("notes");
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  N.setSidePanePref("threads");
+  N.syncNotebookVisibility({ immediate: true });
+
+  // 6a) Open File drawer in collie view -> left-docks Notebook & auto-collapses sidebar
+  N.showFilePane({ immediate: true });
+  assert.equal(getEl("app").classList.contains("has-file"), true, "File drawer opened");
+  assert.equal(N.getNotesOpen(), true, "Notebook stays open on left with File drawer");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true, "Notebook docked left with File drawer");
+  assert.equal(N.getSideCollapsed(), true, "opening File drawer auto-collapses sidebar");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), true, "records sidebarAutoCollapsedByNotes=true");
+
+  // Switch away from collie view (e.g. #/auto) while File drawer stays open on desktop:
+  // sidebar MUST auto-restore (not remain stuck collapsed), #v-collie keeps parked DOM frozen
+  // per v0.3.5 Item 11, and manual expand/collapse MUST NOT overwrite drawerLeftSlot!
+  N.setView("auto");
+  N.syncNotebookVisibility({ immediate: true });
+  assert.equal(getEl("app").classList.contains("has-file"), true, "File drawer remains open across desktop route switch");
+  assert.equal(N.getNotesOpen(), false, "Notebook closes outside collie view");
+  assert.equal(getEl("v-collie").classList.contains("has-notes"), true, "parked #v-collie keeps .has-notes frozen (v0.3.5 Item 11)");
+  assert.equal(getEl("notes-pane").classList.contains("is-hidden"), false, "parked #notes-pane stays frozen in-place (v0.3.5 Item 11)");
+  assert.equal(doc.body.classList.contains("collie-has-notes"), false, "body drops collie-has-notes outside collie view");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, "leaving collie view clears auto-collapse flag even with File drawer open");
+  assert.equal(N.getSideCollapsed(), false, "leaving collie view with File drawer open restores expanded sidebar");
+  assert.equal(getEl("app").classList.contains("side-collapsed"), false, "#app drops .side-collapsed outside collie view");
+
+  // Manually collapsing & re-expanding sidebar outside collie view while File drawer is open MUST NOT mutate drawerLeftSlot!
+  N.setSideCollapsed(true, { immediate: true });
+  N.setSideCollapsed(false, { immediate: true });
+  assert.equal(N.getDrawerLeftSlot(), "notes", "manual sidebar expand outside collie view preserves drawerLeftSlot=notes");
+  assert.notEqual(store.get("collie.drawerLeftSlot"), '"sidebar"', "localStorage.drawerLeftSlot is NOT overwritten outside collie view");
+  store.delete("collie.sideCollapsed");
+
+  // Returning to collie view while File drawer is still open re-docks Notebook on left & re-auto-collapses sidebar
+  N.setView("collie");
+  N.syncNotebookVisibility({ immediate: true });
+  assert.equal(N.getNotesOpen(), true, "returning to collie view with File drawer open restores left Notebook");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true, "restored Notebook docks on left");
+  assert.equal(N.getSideCollapsed(), true, "returning to collie view re-auto-collapses sidebar");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), true);
+  N.closeFilePane({ immediate: true });
+  assert.equal(N.getSideCollapsed(), false, "closing File drawer auto-restores sidebar");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, "closing File drawer returns Notebook to right");
+
+  // 6b) File & Worker drawers obey opts.immediate (zero desktop glide/stage/deferShift & zero mobile sheet/swap/willChange)
+  asyncMotion = true;
+  N.showFilePane({ immediate: true });
+  assert.equal(N.isLayoutGliding(), false, "desktop showFilePane({ immediate: true }) must not start layout glide");
+  assert.equal(getEl("app").classList.contains("is-drawer-opening"), false, "immediate File open must not leave is-drawer-opening");
+  assert.equal(sideEl.classList.contains("is-side-closing"), false, "immediate File open must not animate sidebar");
+  assert.equal(fvPane.classList.contains("is-entering"), false, "immediate File open must not play sd-enter");
+  assert.equal(getEl("v-collie").classList.contains("is-collie-gliding"), false, "immediate File open settles shift without deferShift leak");
+  N.closeFilePane({ immediate: true });
+
+  N.openWorkerDrawer({ worker: "wk-imm", immediate: true });
+  assert.equal(N.isLayoutGliding(), false, "desktop openWorkerDrawer({ immediate: true }) must not start layout glide");
+  assert.equal(getEl("app").classList.contains("is-drawer-opening"), false, "immediate Worker open must not pre-stage is-drawer-opening");
+  assert.equal(sideEl.classList.contains("is-side-closing"), false, "immediate Worker open must not animate sidebar");
+  assert.equal(wdDrawer.classList.contains("is-entering"), false, "immediate Worker open must not play sd-enter");
+  assert.equal(getEl("v-collie").classList.contains("is-collie-gliding"), false, "immediate Worker open settles shift without deferShift leak");
+  N.closeWorkerDrawer({ immediate: true });
+
+  win.innerWidth = 390;
+  N.syncNotebookVisibility({ immediate: true });
+  fvPane.style.willChange = "";
+  N.showFilePane({ immediate: true, returnTo: { kind: "notes", tab: "threads" } });
+  assert.equal(fvPane.classList.contains("is-sheet-opening"), false, "mobile immediate File open skips sheet-opening");
+  assert.equal(fvPane.classList.contains("is-drill-in"), false, "mobile immediate File open skips mobileSwap drill-in");
+  assert.equal(fvPane.style.willChange || "", "", "mobile immediate File open does not promote will-change");
+  N.closeFilePane({ immediate: true });
+
+  wdDrawer.style.willChange = "";
+  N.openWorkerDrawer({ worker: "wk-imm-m", immediate: true, returnTo: { kind: "notes", tab: "threads" } });
+  assert.equal(wdDrawer.classList.contains("is-sheet-opening"), false, "mobile immediate Worker open skips sheet-opening");
+  assert.equal(wdDrawer.classList.contains("is-drill-in"), false, "mobile immediate Worker open skips mobileSwap drill-in");
+  assert.equal(wdDrawer.style.willChange || "", "", "mobile immediate Worker open does not promote will-change");
+  N.closeWorkerDrawer({ immediate: true });
+  asyncMotion = false;
 }
 
 console.log("ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK");

@@ -168,7 +168,12 @@
           if (p.get("state_etag")) prevEtags.state = p.get("state_etag");
         }
       } catch {}
-      lastRaw = Object.create(null);
+      const curTags = currentEtags();
+      const keptRaw = Object.create(null);
+      for (const k of Object.keys(lastRaw)) {
+        if (curTags[k] && lastRaw[k]?.lid === curTags[k]) keptRaw[k] = lastRaw[k];
+      }
+      lastRaw = keptRaw;
       const cur = new EventSource(url);
       es = cur;
       readyState = typeof cur.readyState === "number" ? cur.readyState : CONNECTING;
@@ -178,15 +183,16 @@
           if (closed || !leader || es !== cur) return;
           lastActivityAt = Date.now();
           const data = typeof e?.data === "string" ? e.data : "";
-          const lid = e?.lastEventId ? String(e.lastEventId) : "";
+          const rawLid = (evType !== "quota" && e?.lastEventId) ? String(e.lastEventId) : "";
           const prev = prevEtags[evType] || "";
           const slim = evType === "super" && SLIM_SUPER_RE.test(data);
+          // Apply locally first so Leader's state is authoritative before any sync-req.
+          emitLocal(evType, { type: evType, data, lastEventId: rawLid });
+          const lid = rawLid || currentEtags()[evType] || "";
           if (evType !== "ping") {
             lastRaw[evType] = { data, lid, slim };
             if (lid) prevEtags[evType] = lid;
           }
-          // Apply locally first so Leader's state is authoritative before any sync-req.
-          emitLocal(evType, { type: evType, data, lastEventId: lid });
           safePost({ t: "ev", id: tabId, ep: epoch, ev: evType, data, lid, prev, slim });
         });
       }
@@ -253,10 +259,13 @@
       for (const evType of eventTypes) {
         if (evType === "ping") continue;
         const rec = lastRaw[evType];
-        const curEtag = rec?.lid || myEtags[evType] || "";
+        const myEtag = myEtags[evType] || "";
+        const recEtag = rec?.lid || "";
+        const curEtag = myEtag || recEtag;
         const peerEtag = typeof reqEtags[evType] === "string" ? reqEtags[evType] : "";
         if (!msg.force && (curEtag ? peerEtag === curEtag : !rec)) continue;
-        if (rec?.data) {
+        const recFresh = !!(rec?.data && (!myEtag || (recEtag && recEtag === myEtag)));
+        if (recFresh) {
           let payload = rec.data, full = !rec.slim;
           if (rec.slim && expandSnapshot) {
             try {
@@ -417,6 +426,9 @@
             if (!mine || !prev || mine !== prev) { requestSync(true); return; }
           }
           emitLocal(evType, { type: evType, data, lastEventId: lid });
+          if (evType && evType !== "ping") {
+            lastRaw[evType] = { data, lid: lid || currentEtags()[evType] || "", slim: !!msg.slim };
+          }
           return;
         }
         case "err": {
@@ -458,8 +470,11 @@
             for (const snap of msg.snapshots) {
               if (!snap || typeof snap.data !== "string" || !snap.ev) continue;
               const lid = typeof snap.lid === "string" ? snap.lid : "";
-              if (lid && mine[snap.ev] === lid && snap.ev !== "quota") continue;
+              if (lid && mine[snap.ev] === lid) continue;
               emitLocal(snap.ev, { type: snap.ev, data: snap.data, lastEventId: lid });
+              if (snap.ev !== "ping") {
+                lastRaw[snap.ev] = { data: snap.data, lid: lid || currentEtags()[snap.ev] || "", slim: false };
+              }
             }
           }
           if (msg.needRest && onNeedResync) try { onNeedResync("sse-sync"); } catch {}

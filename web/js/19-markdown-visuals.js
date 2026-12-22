@@ -783,6 +783,51 @@
     if (!m[4].trim() || afterCols >= 5) return markerEnd + 1;
     return markerEnd + afterCols;
   }
+  function isMarkdownFenceInfo(info) {
+    const tag = String(info || "").trim().split(/[\s{:]/)[0].toLowerCase().replace(/^language-/, "");
+    return tag === "markdown" || tag === "md" || tag === "mdx";
+  }
+  function matchNestedFenceOpen(line, fenceCh, minLen, maxIndent) {
+    const om = String(line || "").match(/^([ \t]*)(`{3,}|~{3,})(.+)$/);
+    if (!om) return null;
+    if (om[2][0] !== fenceCh || om[2].length < minLen) return null;
+    if (measureMdIndent(om[1]) > maxIndent) return null;
+    const nestedInfo = om[3];
+    if (!nestedInfo.trim()) return null;
+    if (fenceCh === "`" && nestedInfo.includes("`")) return null;
+    return { len: om[2].length, isMd: isMarkdownFenceInfo(nestedInfo) };
+  }
+  function scanFencedBlockEnd(lines, openIdx, indent, fenceCh, fenceLen, info, streaming = false) {
+    const maxCloseIndent = Math.max(3, indent);
+    const isMdFence = isMarkdownFenceInfo(info);
+    const nestedStack = [];
+    let firstSkippedClose = -1;
+    let j = openIdx + 1;
+    for (; j < lines.length; j++) {
+      const cur = lines[j];
+      if (isMdFence) {
+        const top = nestedStack.length ? nestedStack[nestedStack.length - 1] : null;
+        if (!top || top.isMd) {
+          const nestedOpen = matchNestedFenceOpen(cur, fenceCh, top ? top.len : fenceLen, maxCloseIndent);
+          if (nestedOpen) {
+            nestedStack.push(nestedOpen);
+            continue;
+          }
+        }
+      }
+      const cm = cur.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
+      if (cm && cm[2][0] === fenceCh && measureMdIndent(cm[1]) <= maxCloseIndent) {
+        if (nestedStack.length > 0) {
+          if (firstSkippedClose < 0 && cm[2].length >= fenceLen) firstSkippedClose = j;
+          if (cm[2].length >= nestedStack[nestedStack.length - 1].len) nestedStack.pop();
+          continue;
+        }
+        if (cm[2].length >= fenceLen) break;
+      }
+    }
+    if (j >= lines.length && !streaming && firstSkippedClose >= 0) return firstSkippedClose;
+    return j;
+  }
   function stripFencedBlocks(src, replacement = " ") {
     const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
     const out = [];
@@ -797,13 +842,7 @@
         const info = m[3];
         const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
         if (indent <= allowedIndent && !(fenceCh === "`" && info.includes("`"))) {
-          const maxCloseIndent = Math.max(3, indent);
-          let j = i + 1;
-          while (j < lines.length) {
-            const cm = lines[j].match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
-            if (cm && cm[2][0] === fenceCh && cm[2].length >= fenceLen && measureMdIndent(cm[1]) <= maxCloseIndent) break;
-            j++;
-          }
+          const j = scanFencedBlockEnd(lines, i, indent, fenceCh, fenceLen, info, false);
           if (replacement) out.push(replacement);
           i = j;
           continue;
@@ -995,20 +1034,6 @@
     }
     return renderCodeBlock(info, raw);
   }
-  function isMarkdownFenceInfo(info) {
-    const tag = String(info || "").trim().split(/[\s{:]/)[0].toLowerCase().replace(/^language-/, "");
-    return tag === "markdown" || tag === "md" || tag === "mdx";
-  }
-  function matchNestedFenceOpen(line, fenceCh, minLen, maxIndent) {
-    const om = String(line || "").match(/^([ \t]*)(`{3,}|~{3,})(.+)$/);
-    if (!om) return null;
-    if (om[2][0] !== fenceCh || om[2].length < minLen) return null;
-    if (measureMdIndent(om[1]) > maxIndent) return null;
-    const nestedInfo = om[3];
-    if (!nestedInfo.trim()) return null;
-    if (fenceCh === "`" && nestedInfo.includes("`")) return null;
-    return { len: om[2].length, isMd: isMarkdownFenceInfo(nestedInfo) };
-  }
   function extractFencedBlocks(text, blocks, inlineFn = null, opts = null) {
     const lines = String(text || "").split("\n");
     const out = [];
@@ -1028,41 +1053,9 @@
         const info = m[3];
         const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
         if (indent <= allowedIndent && !(fenceCh === "`" && info.includes("`"))) {
-          const maxCloseIndent = Math.max(3, indent);
-          const isMdFence = isMarkdownFenceInfo(info);
+          const j = scanFencedBlockEnd(lines, i, indent, fenceCh, fenceLen, info, !!opts?.streaming);
           const bodyLines = [];
-          const nestedStack = [];
-          let firstSkippedClose = -1;
-          let j = i + 1;
-          for (; j < lines.length; j++) {
-            const cur = lines[j];
-            if (isMdFence) {
-              const top = nestedStack.length ? nestedStack[nestedStack.length - 1] : null;
-              if (!top || top.isMd) {
-                const nestedOpen = matchNestedFenceOpen(cur, fenceCh, top ? top.len : fenceLen, maxCloseIndent);
-                if (nestedOpen) {
-                  nestedStack.push(nestedOpen);
-                  bodyLines.push(stripMdIndent(cur, indent));
-                  continue;
-                }
-              }
-            }
-            const cm = cur.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
-            if (cm && cm[2][0] === fenceCh && measureMdIndent(cm[1]) <= maxCloseIndent) {
-              if (nestedStack.length > 0) {
-                if (firstSkippedClose < 0 && cm[2].length >= fenceLen) firstSkippedClose = j;
-                if (cm[2].length >= nestedStack[nestedStack.length - 1].len) nestedStack.pop();
-                bodyLines.push(stripMdIndent(cur, indent));
-                continue;
-              }
-              if (cm[2].length >= fenceLen) break;
-            }
-            bodyLines.push(stripMdIndent(cur, indent));
-          }
-          if (j >= lines.length && !opts?.streaming && firstSkippedClose >= 0) {
-            j = firstSkippedClose;
-            bodyLines.length = firstSkippedClose - (i + 1);
-          }
+          for (let k = i + 1; k < j; k++) bodyLines.push(stripMdIndent(lines[k], indent));
           const isOpenFence = j >= lines.length;
           if (
             isOpenFence &&

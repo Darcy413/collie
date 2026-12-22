@@ -146,6 +146,7 @@ function createCluster(opts = {}) {
   const sharedStorage = new Map();
   const bcByName = new Map();
   const esAll = [];
+  let bcSyncReqCount = 0;
 
   // Mock Web Locks manager supporting exclusive queuing + { steal: true }.
   const locksByName = new Map();
@@ -211,6 +212,7 @@ function createCluster(opts = {}) {
       }
       postMessage(data) {
         if (this.closed || this._tab.frozen || this._tab.crashed) return;
+        if (data && data.t === "sync-req") bcSyncReqCount++;
         const cloned = JSON.parse(JSON.stringify(data));
         const peers = bcByName.get(this.name);
         if (!peers) return;
@@ -508,7 +510,8 @@ function createCluster(opts = {}) {
     const hook = [
       "  globalThis.__T = {",
       "    boot, connect, showLogin, loadHubs, openExt, closeExt, openStream, closeStream,",
-      "    apiEtags, createSharedEventSource, isMainSSEHealthy,",
+      "    silentRevalidateOnResume,",
+      "    apiEtags, createSharedEventSource, isMainSSEHealthy,",,
       "    getLiveEv: () => liveEv,",
       "    getExtStream: () => extStream,",
       "    getStream: () => stream,",
@@ -562,6 +565,7 @@ function createCluster(opts = {}) {
     now: () => fakeNow,
     sharedStorage,
     lockQueueLen: (name) => (locksByName.get(String(name))?.queue.length || 0),
+    getSyncReqCount: () => bcSyncReqCount,
   };
 }
 
@@ -859,6 +863,24 @@ async function runSuiteForBundle(label, src) {
     assert.equal(t1.T.getRemote().get("mac-studio")?.online, true, label + " [8]: tab 1 received remote state");
     assert.equal(t2.T.getRemote().get("mac-studio")?.online, true, label + " [8]: tab 2 received remote state");
 
+    // Emit 1 initial main quota frame, then leave BOTH main Hub and remote Hub completely idle.
+    cluster.activeMainES()[0].emit("quota", { ok: true, machines: [{ id: "", pct: 77 }] });
+    await cluster.flushMicrotasks(20);
+    assert.equal(t1.quotaEvents.length, 1, label + " [8]: tab 1 received initial quota");
+    assert.equal(t2.quotaEvents.length, 1, label + " [8]: tab 2 received initial quota");
+
+    // Late Follower joins while BOTH remote Hub and main Hub are completely idle (no new SSE frames!).
+    await cluster.advanceTime(5000);
+    const t3 = cluster.spawnTab({ src, name: "hub-t3-late" });
+    await t3.T.boot();
+    await cluster.advanceTime(80);
+    assert.equal(cluster.activeMainES().length, 1, label + " [8]: late tab shares 1 main ES");
+    assert.equal(cluster.activeES((u) => u.startsWith("http://10.0.0.2:7788/api/events")).length, 1, label + " [8]: late tab shares 1 remote ES");
+    assert.equal(t3.T.getRemote().get("mac-studio")?.online, true, label + " [8]: late Follower synced idle remote Hub state from Leader");
+    assert.equal(t3.T.getRemote().get("mac-studio")?.raw?.agents?.[0]?.name, "remote-agent", label + " [8]: late Follower received remote agent list");
+    assert.equal(t3.quotaEvents.length, 1, label + " [8]: late Follower synced idle main quota snapshot from Leader");
+    assert.equal(t3.quotaEvents[0].machines[0].pct, 77, label + " [8]: late Follower quota pct matches");
+
     // Open aux extStream on t1, hide tab for 5s -> extStream releases automatically; visible restores it!
     t1.T.setView("ext");
     t1.T.openExt("ext-sess-1");
@@ -874,6 +896,7 @@ async function runSuiteForBundle(label, src) {
     // showLogin() must close liveEv, remote hub ES, and extStream cleanly with zero leaks!
     t1.T.showLogin();
     t2.T.showLogin();
+    t3.T.showLogin();
     await cluster.advanceTime(50);
     assert.equal(cluster.activeES().length, 0, label + " [8]: showLogin() closed all main, remote, and aux EventSources");
   }
@@ -1032,6 +1055,86 @@ async function runSuiteForBundle(label, src) {
     await tLate3.T.boot();
     await cluster.advanceTime(120);
     assert.equal(tLate3.T.getSup().chat_revision, 3, label + " [11]: mismatched slim expansion fell back to REST rev 3 (no hybrid)");
+  }
+
+  // ── 12) Leader REST refresh after FULL SSE frame: old rec.lid must NOT shadow new myEtag or cause sync-req infinite loop
+  {
+    let restRev = 1;
+    let restAgentStatus = "idle";
+    const cluster = createCluster({
+      webLocks: true,
+      broadcastChannel: true,
+      fetchHandler: async (url) => {
+        if (url.startsWith("/api/session")) return makeResponse({ ok: true });
+        if (url.startsWith("/api/super")) {
+          return makeResponse({
+            router: { status: "idle" },
+            chat_revision: restRev,
+            entries: [{ id: "e" + restRev, role: "collie", text: "rest-rev-" + restRev, at: "2026-12-21T07:10:00Z" }],
+            workers: [], topics: [], threads: [], ended_worker_index: [], pending: [], pinned: [], queued: 0,
+          }, { etag: '"sup-' + restRev + '"' });
+        }
+        if (url.startsWith("/api/state")) {
+          return makeResponse({
+            ok: true,
+            agents: [{ pane_id: "p1", name: "wk-1", status: restAgentStatus, is_agent: true }],
+            shells: [],
+            machines: [{ id: "", name: "local", local: true, online: true }],
+          }, { etag: '"st-' + restRev + '"' });
+        }
+        if (url.startsWith("/api/hubs")) return makeResponse({ hubs: [] });
+        return makeResponse({ ok: true });
+      },
+    });
+    const tA = cluster.spawnTab({ src, name: "rest-lead" });
+    const tB = cluster.spawnTab({ src, name: "rest-fol" });
+    await Promise.all([tA.T.boot(), tB.T.boot()]);
+    await cluster.advanceTime(80);
+    const lead = tA.T.getLiveEv().isLeader ? tA : tB;
+    const fol = lead === tA ? tB : tA;
+
+    // Emit FULL (non-slim) SSE frames for rev 2 so Leader caches lastRaw with lid="sup-2" / "st-2" and slim=false.
+    const es = cluster.activeMainES()[0];
+    es.emit("super", {
+      router: { status: "idle" },
+      chat_revision: 2,
+      entries: [{ id: "e2", role: "collie", text: "sse-full-2", at: "2026-12-21T07:10:02Z" }],
+      workers: [], topics: [], threads: [], ended_worker_index: [], pending: [], pinned: [], queued: 0,
+    }, '"sup-2"');
+    es.emit("state", {
+      ok: true,
+      agents: [{ pane_id: "p1", name: "wk-1", status: "working", is_agent: true }],
+      shells: [],
+      machines: [{ id: "", name: "local", local: true, online: true }],
+    }, '"st-2"');
+    await cluster.flushMicrotasks(24);
+    assert.equal(fol.T.getSup().chat_revision, 2, label + " [12]: Follower synced to full SSE rev 2");
+    assert.equal(fol.T.getState().agents[0].status, "working", label + " [12]: Follower synced to SSE state working");
+
+    // Server advances to rev 3 and Leader refreshes via REST (no new SSE frame yet -> lastRaw still holds lid="sup-2"/"st-2").
+    restRev = 3;
+    restAgentStatus = "done";
+    await cluster.advanceTime(1200);
+    await lead.T.silentRevalidateOnResume("manual");
+    await cluster.flushMicrotasks(24);
+    assert.equal(lead.T.apiEtags.get("super"), '"sup-3"', label + " [12]: Leader REST updated super ETag to sup-3");
+    assert.equal(lead.T.apiEtags.get("state"), '"st-3"', label + " [12]: Leader REST updated state ETag to st-3");
+
+    // Next Leader heartbeat advertises sup-3/st-3: Leader must NOT shadow sup-3 with old rec.lid="sup-2"
+    // and must NOT serve stale rev-2 payload under sup-3; Follower must resync via REST to rev 3 once!
+    await cluster.advanceTime(8500);
+    assert.equal(fol.T.getSup().chat_revision, 3, label + " [12]: Follower caught up to REST rev 3 (not shadowed by old rec.lid)");
+    assert.equal(fol.T.getSup().entries[0].text, "rest-rev-3", label + " [12]: Follower got fresh rev-3 body (not stale lastRaw rev-2)");
+    assert.equal(fol.T.apiEtags.get("super"), '"sup-3"', label + " [12]: Follower super ETag converged to sup-3");
+    assert.equal(fol.T.getState().agents[0].status, "done", label + " [12]: Follower state converged to st-3");
+
+    // Advance across 2 more heartbeat intervals (18s): zero further sync-req or /api/super + /api/state fetches!
+    const countSnapFetches = (t) => t.fetchCalls.filter((c) => c.url === "/api/super" || c.url.startsWith("/api/super?") || c.url === "/api/state" || c.url.startsWith("/api/state?")).length;
+    const syncReqsAfterCatchup = cluster.getSyncReqCount();
+    const folSnapFetchesAfterCatchup = countSnapFetches(fol);
+    await cluster.advanceTime(18000);
+    assert.equal(cluster.getSyncReqCount(), syncReqsAfterCatchup, label + " [12]: zero sync-req loop after Follower caught up");
+    assert.equal(countSnapFetches(fol), folSnapFetchesAfterCatchup, label + " [12]: zero extra /api/super or /api/state fetches on subsequent heartbeats");
   }
 }
 

@@ -14,6 +14,13 @@
   let wdStreamRetryAttempt = 0;
   let bgAuxReleaseTimer = 0;
   let pendingSseResync = false;
+  let lastQuotaEtag = "";
+  function sseDataTag(raw) {
+    if (typeof raw !== "string" || !raw) return "";
+    let h = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 0x01000193) >>> 0;
+    return "h:" + h.toString(36) + ":" + raw.length.toString(36);
+  }
   const AUX_STREAM_BG_RELEASE_MS = 5000;
   let loginPairFailed = false;
   const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
@@ -261,6 +268,7 @@
     clearSnapCache();
     resetCachedHydration();
     resetSnapshotReceiver();
+    lastQuotaEtag = "";
     superPeersCache = null;
     superPeersFetchedAt = 0;
     apiEtags.delete("peers");
@@ -493,18 +501,23 @@
   }
   function connectHub(h) {
     let r = remote.get(h.key);
-    if (!r) { r = { state: tagState({}, h, false) }; remote.set(h.key, r); }
+    if (!r) { r = { state: tagState({}, h, false), etag: "" }; remote.set(h.key, r); }
+    else if (r.url && r.url !== h.url) { r.online = false; r.etag = ""; r.raw = null; }
     closeRemoteHub(r);
     const es = r.es = createSharedEventSource({
       channelKey: "remote:" + h.key,
       eventTypes: ["ping", "state"],
       buildUrl: () => esURL("/api/events", h),
+      getEtags: () => ({ state: r.online ? (r.etag || "") : "" }),
     });
     es.addEventListener("state", (e) => {
       if (r.es !== es) return;
       if (r.goneTimer) { clearTimeout(r.goneTimer); r.goneTimer = 0; }
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      r.raw = parsed;
       r.online = true;
-      try { r.raw = JSON.parse(e.data); } catch { return; }
+      r.etag = e.lastEventId ? String(e.lastEventId) : sseDataTag(e.data);
       r.state = tagState(r.raw, h, true);
       remoteChanged();
     });
@@ -516,6 +529,7 @@
         r.goneTimer = 0;
         if (r.es !== es) return;
         r.online = false;
+        r.etag = "";
         r.state = tagState({ ...(r.raw || {}), agents: [], shells: [] }, h, false);
         remoteChanged();
       }, 8000);
@@ -1305,6 +1319,7 @@
       getEtags: () => ({
         super: liveSuperSynced ? (apiEtags.get("super") || "") : "",
         state: localState?.ok ? (apiEtags.get("state") || "") : "",
+        quota: lastQuotaEtag,
       }),
       expandSnapshot: expandMainSSESnapshot,
       onNeedResync: (reason) => {
@@ -1392,7 +1407,10 @@
     ev.addEventListener("quota", (e) => {
       if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
-      try { window.__collieQuota?.onEvent?.(JSON.parse(e.data)); } catch {}
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      lastQuotaEtag = sseDataTag(e.data);
+      try { window.__collieQuota?.onEvent?.(parsed); } catch {}
     });
     ev.onopen = () => {
       if (liveEv !== ev) return;

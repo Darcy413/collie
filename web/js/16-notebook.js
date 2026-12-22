@@ -837,10 +837,10 @@
     const blockedByDrawer = hasRightDrawer && !wideNotes;
     const blockedByPopover = hasTopRightOverlay();
     if (view !== "collie" && wideNotes) {
-      clearNotesSlotMotion();
+      stopNotebookTransition();
       sidePaneOverlay = ""; notesOpen = false;
       document.body?.classList?.toggle("collie-has-notes", false);
-      if (!hasRightDrawer && sidebarAutoCollapsedByNotes && !isOverlaySidebarViewport()) {
+      if (sidebarAutoCollapsedByNotes && !isOverlaySidebarViewport()) {
         sidebarAutoCollapsedByNotes = false;
         if (sideCollapsed) setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true });
       }
@@ -1392,7 +1392,7 @@
     }
   }
   _onSideExpandCloseNotebook = (opts = {}) => {
-    if (!isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
+    if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
     syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx });
   };
   _onSideCollapseRecallNotebook = (opts = {}) => {

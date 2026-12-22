@@ -28,7 +28,7 @@ func TestMarkdownNestedFenceInDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read docs/demo/app.js: %v", err)
 	}
-	for _, needle := range []string{"isMarkdownFenceInfo", "matchNestedFenceOpen"} {
+	for _, needle := range []string{"isMarkdownFenceInfo", "matchNestedFenceOpen", "scanFencedBlockEnd"} {
 		if !strings.Contains(string(demoAppBytes), needle) {
 			t.Fatalf("docs/demo/app.js out of sync (run sh scripts/demo.sh); missing %q", needle)
 		}
@@ -168,10 +168,10 @@ const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__t = { mdRender, splitSafeMarkdownStream };\n})();"
+  "  globalThis.__t = { mdRender, splitSafeMarkdownStream, stripFencedBlocks, collieNotifySummary, firstCleanThreadLine, cleanTextForWorkerMatch, extractImagePaths };\n})();"
 );
 vm.runInNewContext(instrumented, appCtx, { filename: "web/app.js" });
-const { mdRender, splitSafeMarkdownStream } = appCtx.__t;
+const { mdRender, splitSafeMarkdownStream, stripFencedBlocks, collieNotifySummary, firstCleanThreadLine, cleanTextForWorkerMatch, extractImagePaths } = appCtx.__t;
 
 const bt3 = "\x60\x60\x60";
 const bt4 = "\x60\x60\x60\x60";
@@ -478,6 +478,53 @@ const til3 = "~~~";
     assert.ok(html.includes("<p>Trailing body outside markdown block.</p>"), "trailing body inside details must not be swallowed for " + label);
     assert.ok(html.includes("<p>Final paragraph after details.</p>"), "paragraph after details must render normally for " + label);
   }
+}
+
+// 12. stripFencedBlocks and all 4 summary/image-scan callers share nested markdown fence stack & EOF fallback
+{
+  for (const [outerFence, lang] of [[bt3, "markdown"], [bt3, "mdx"], [til3, "markdown"], [bt4, "markdown"]]) {
+    const innerFence = outerFence === til3 ? til3 : bt3;
+    const msg = [
+      outerFence + lang,
+      "# Draft Spec Inside Fence",
+      innerFence + "swift",
+      "let mock = 1",
+      innerFence,
+      "Inner mock worker fake-worker and image /Users/alice/inner-mock.png must stay stripped.",
+      outerFence,
+      "",
+      "Real summary mentioning real-worker and /Users/alice/real-shot.png",
+    ].join("\n");
+
+    const stripped = stripFencedBlocks(msg, " ");
+    assert.ok(!stripped.includes("Inner mock worker"), "stripFencedBlocks must strip text after nested close for " + outerFence + lang);
+    assert.ok(stripped.includes("Real summary mentioning real-worker"), "stripFencedBlocks must preserve prose after outer close for " + outerFence + lang);
+
+    const expectedSummary = "Real summary mentioning real-worker and /Users/alice/real-shot.png";
+    assert.equal(collieNotifySummary(msg), expectedSummary, "collieNotifySummary aligned for " + outerFence + lang);
+    assert.equal(firstCleanThreadLine(msg), expectedSummary, "firstCleanThreadLine aligned for " + outerFence + lang);
+
+    const workerText = cleanTextForWorkerMatch(msg, "collie");
+    assert.ok(!workerText.includes("fake-worker"), "cleanTextForWorkerMatch must exclude fake-worker inside nested markdown fence");
+    assert.ok(workerText.includes("real-worker"), "cleanTextForWorkerMatch must keep real-worker after outer markdown close");
+
+    const imgs = [...extractImagePaths(msg)];
+    assert.deepEqual(imgs, ["/Users/alice/real-shot.png"], "extractImagePaths must ignore inner-mock.png and keep real-shot.png for " + outerFence + lang);
+  }
+
+  // Non-streaming EOF fallback when nested fence example inside outer markdown fence is intentionally unclosed
+  const eofFallbackMsg = [
+    bt3 + "markdown",
+    "Unclosed fence example:",
+    bt3 + "swift",
+    "let unclosed = 1",
+    bt3,
+    "Recovered summary with real-worker and /Users/alice/recovered.png",
+  ].join("\n");
+  assert.equal(collieNotifySummary(eofFallbackMsg), "Recovered summary with real-worker and /Users/alice/recovered.png", "collieNotifySummary rolls back on unclosed inner fence");
+  assert.equal(firstCleanThreadLine(eofFallbackMsg), "Recovered summary with real-worker and /Users/alice/recovered.png", "firstCleanThreadLine rolls back on unclosed inner fence");
+  assert.ok(cleanTextForWorkerMatch(eofFallbackMsg, "collie").includes("real-worker"), "cleanTextForWorkerMatch preserves trailing worker on EOF fallback");
+  assert.deepEqual([...extractImagePaths(eofFallbackMsg)], ["/Users/alice/recovered.png"], "extractImagePaths preserves trailing image on EOF fallback");
 }
 
 console.log("OK: nested markdown fence inside <details> verified");
