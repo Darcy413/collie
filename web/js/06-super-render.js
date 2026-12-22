@@ -1766,9 +1766,11 @@
               const msg = cache.msg;
               const rawBody = String(msg?.body || "").trim();
               const rawTitle = String(msg?.title || msg?.subject || "").trim();
+              const hasBody = !!(rawBody || rawTitle);
               const bodyText = rawBody || rawTitle || tx("collie.evPeerBodyEmpty", "这条来信没有附带更多正文");
               const showSubj = shouldShowPeerSubject(rawTitle, rawBody);
-              return `${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
+              const bodyHtml = hasBody ? md(bodyText, { untrustedBasic: true }) : `<p>${esc(bodyText)}</p>`;
+              return `${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${bodyHtml}</div>`;
             })();
             detailHtml = `<div class="ev-peer-detail"${detailId ? ` id="${esc(detailId)}"` : ""}>${inner}</div>`;
           }

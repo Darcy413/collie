@@ -27713,9 +27713,11 @@
               const msg = cache.msg;
               const rawBody = String(msg?.body || "").trim();
               const rawTitle = String(msg?.title || msg?.subject || "").trim();
+              const hasBody = !!(rawBody || rawTitle);
               const bodyText = rawBody || rawTitle || tx("collie.evPeerBodyEmpty", "这条来信没有附带更多正文");
               const showSubj = shouldShowPeerSubject(rawTitle, rawBody);
-              return `${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
+              const bodyHtml = hasBody ? md(bodyText, { untrustedBasic: true }) : `<p>${esc(bodyText)}</p>`;
+              return `${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${bodyHtml}</div>`;
             })();
             detailHtml = `<div class="ev-peer-detail"${detailId ? ` id="${esc(detailId)}"` : ""}>${inner}</div>`;
           }
@@ -62074,6 +62076,7 @@
   }
 
   const mdCache = new Map();
+  const mdUntrustedBasicCache = new Map();
   const mdCacheImgKeys = new Set();
   const mdCacheMathKeys = new Set();
   const mdCacheCiteKeys = new Set();
@@ -62274,9 +62277,21 @@
     }
   }
   function md(src, opts = null) {
+    const rawKey = String(src || "");
+    if (opts && opts.untrustedBasic) {
+      if (opts.noCache) return mdRender(rawKey, opts);
+      let safeOut = mdUntrustedBasicCache.get(rawKey);
+      if (safeOut === undefined) {
+        safeOut = mdRender(rawKey, opts);
+        if (mdUntrustedBasicCache.size > 2000) {
+          mdUntrustedBasicCache.delete(mdUntrustedBasicCache.keys().next().value);
+        }
+        mdUntrustedBasicCache.set(rawKey, safeOut);
+      }
+      return safeOut;
+    }
     syncMdWorkerCache();
     syncMdCiteCache();
-    const rawKey = String(src || "");
     if (opts && opts.noCache) {
       return mdRender(rawKey, opts);
     }
@@ -62503,7 +62518,23 @@
     const dot = isPending ? `<span class="cite-pending-dot" aria-hidden="true"></span>` : "";
     return `<a class="cite-pill" href="#${esc(eid)}" data-goto="${esc(eid)}" title="${esc(tip)}" aria-label="${esc(aria)}">${ICON_CITE_ARROW}<span class="cite-lbl">${esc(labelRaw)}</span>${dot}</a>`;
   }
-  const linkifyUrlMatch = (m) => {
+  function sanitizeBasicHttpUrl(escapedUrl) {
+    let s = String(escapedUrl || "").trim();
+    if (s.startsWith("&lt;") && s.endsWith("&gt;")) s = s.slice(4, -4).trim();
+    if (!s || /[\u0000-\u0020\u007f]/.test(s)) return "";
+    const raw = unesc(s).trim();
+    if (!raw || /[\u0000-\u0020\u007f<>"'`]/.test(raw)) return "";
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return "";
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (!parsed.hostname || isNonUrlLocalHost(parsed.hostname)) return "";
+    return raw;
+  }
+  const linkifyUrlMatch = (m, untrustedBasic = false) => {
     const raw = unesc(m);
     const cut = raw.search(/[<>"`]/);
     let u = cut < 0 ? raw : raw.slice(0, cut);
@@ -62521,16 +62552,19 @@
     if (!/^https?:\/\/[^\/.\s]/.test(u)) return null;
     try {
       const parsed = new URL(u);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
       if (isNonUrlLocalHost(parsed.hostname)) return null;
     } catch {
       return null;
     }
-    const ent = parseGitEntityUrl(u);
-    if (ent) {
-      return {
-        anchor: renderGitEntityPill(u, ent),
-        suffix: esc(tail + rest),
-      };
+    if (!untrustedBasic) {
+      const ent = parseGitEntityUrl(u);
+      if (ent) {
+        return {
+          anchor: renderGitEntityPill(u, ent),
+          suffix: esc(tail + rest),
+        };
+      }
     }
     const eu = esc(u);
     return {
@@ -63080,6 +63114,10 @@
   }
   function renderFencedBlock(info, code, inlineFn = null, opts = null) {
     const raw = String(code || "").replace(/\n$/, "");
+    if (opts?.untrustedBasic) {
+      const lang = detectCodeLang(String(info || "").trim(), false);
+      return `<pre><code${lang ? ` data-lang="${esc(lang.id)}"` : ""}>${esc(raw)}</code></pre>`;
+    }
     if (opts?.streamingOpen) {
       return renderCodeBlock(info, raw, opts);
     }
@@ -63110,6 +63148,7 @@
     return renderCodeBlock(info, raw);
   }
   function extractFencedBlocks(text, blocks, inlineFn = null, opts = null) {
+    const untrustedBasic = !!(opts && opts.untrustedBasic);
     const lines = String(text || "").split("\n");
     const out = [];
     let listContentIndent = 0;
@@ -63134,6 +63173,7 @@
           const isOpenFence = j >= lines.length;
           if (
             isOpenFence &&
+            !untrustedBasic &&
             !opts?.streaming &&
             detailsDepth > 0 &&
             !info.trim() &&
@@ -63143,13 +63183,16 @@
             out.push(line);
             continue;
           }
-          blocks.push(renderFencedBlock(info, bodyLines.join("\n"), inlineFn, opts?.streaming && isOpenFence ? { streamingOpen: true } : null));
+          const fenceOpts = (untrustedBasic || (opts?.streaming && isOpenFence))
+            ? { untrustedBasic, streamingOpen: !!(opts?.streaming && isOpenFence) }
+            : null;
+          blocks.push(renderFencedBlock(info, bodyLines.join("\n"), inlineFn, fenceOpts));
           out.push(`${indentStr}\u0000${blocks.length - 1}\u0000`);
           i = j;
           continue;
         }
       }
-      if (!rawDetInlineRe.test(line)) {
+      if (!untrustedBasic && !rawDetInlineRe.test(line)) {
         if (rawDetOpenRe.test(line) && !/<\/details>/i.test(line)) detailsDepth++;
         else if (rawDetCloseRe.test(line) && detailsDepth > 0) detailsDepth--;
       }
@@ -65751,10 +65794,11 @@
     const blocks = [];
     const mdImgPaths = new Set();
     const rawSrc = String(src || "");
-    const basePath = opts && typeof opts.basePath === "string" ? opts.basePath.trim() : "";
-    const applyInlineStyle = (t) => t
+    const untrustedBasic = !!(opts && opts.untrustedBasic);
+    const basePath = (!untrustedBasic && opts && typeof opts.basePath === "string") ? opts.basePath.trim() : "";
+    const applyInlineStyle = (t) => (untrustedBasic ? t : t
       .replace(MD_BR_RE, "<br>")
-      .replace(MD_MARK_RE, '<mark class="md-mark">$1</mark>')
+      .replace(MD_MARK_RE, '<mark class="md-mark">$1</mark>'))
       .replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>")
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
       .replace(/~~(?=\S)([^~\n]*?\S)~~/g, "<del>$1</del>")
@@ -65787,7 +65831,7 @@
             const prevCloseBr = s.lastIndexOf("]", i - 1);
             const nextCloseBr = s.indexOf("]", close + ticks);
             const insideMdLink = prevOpenBr > prevCloseBr && nextCloseBr >= close + ticks && s[nextCloseBr + 1] === "(";
-            if (insideMdLink) {
+            if (untrustedBasic || insideMdLink) {
               scanned += keep(`<code>${c}</code>`);
               i = close + ticks;
               continue;
@@ -65826,7 +65870,7 @@
         }
         if (ch === "\\" && i + 1 < s.length) {
           const next = s[i + 1];
-          if (next === "[" && !(i > 0 && /[A-Za-z0-9_]/.test(s[i - 1]))) {
+          if (!untrustedBasic && next === "[" && !(i > 0 && /[A-Za-z0-9_]/.test(s[i - 1]))) {
             const close = findLatexClose(s, i + 2, "]");
             if (close > i + 2 && s[close + 2] !== "(") {
               const raw = unesc(s.slice(i + 2, close));
@@ -65837,7 +65881,7 @@
               }
             }
           }
-          if (next === "(" && !(i > 0 && s[i - 1] === "]")) {
+          if (!untrustedBasic && next === "(" && !(i > 0 && s[i - 1] === "]")) {
             const close = findLatexClose(s, i + 2, ")");
             if (close > i + 2) {
               const raw = unesc(s.slice(i + 2, close));
@@ -65861,7 +65905,7 @@
             continue;
           }
         }
-        if (ch === "$") {
+        if (!untrustedBasic && ch === "$") {
           if (s[i + 1] === "$") {
             const close = findDoubleDollarClose(s, i + 2);
             if (close > i + 2) {
@@ -65891,6 +65935,23 @@
         }
         scanned += ch;
         i++;
+      }
+      if (untrustedBasic) {
+        let rSafe = scanned
+          .replace(/!\[([^\]\n]*)\]\((?:&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full) => keep(full))
+          .replace(/(?<!!)\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s"]|\([^()\s"]*\))+)(?:[ \t]+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, l, rawTargetEsc) => {
+            const safeUrl = sanitizeBasicHttpUrl(rawTargetEsc);
+            if (!safeUrl) return keep(full);
+            const eu = esc(safeUrl);
+            return keep(`<a href="${eu}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
+          })
+          .replace(URL_RE, (m) => {
+            const hit = linkifyUrlMatch(m, true);
+            return hit ? keep(hit.anchor) + hit.suffix : m;
+          });
+        rSafe = applyInlineStyle(rSafe);
+        while (rSafe.includes("\u0001")) rSafe = rSafe.replace(/\u0001(\d+)\u0001/g, (_, n) => stash[+n]);
+        return rSafe;
       }
       let r = scanned
         .replace(MD_KBD_RE, (m, inner) => {
@@ -65991,13 +66052,13 @@
       return r;
     };
     let text = extractFencedBlocks(rawSrc.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, ""), blocks, inline, opts);
-    text = extractMathBlocks(text, blocks);
+    if (!untrustedBasic) text = extractMathBlocks(text, blocks);
     text = esc(text);
     const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
     const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
     const renderQuoteBlock = (qLines, depth = 0) => {
       const first = (qLines[0] || "").trim();
-      const cm = first.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i);
+      const cm = !untrustedBasic ? first.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i) : null;
       const groupParas = (arr) => {
         const ps = [];
         let cur = [];
@@ -66039,7 +66100,7 @@
       const measureLineIndent = (ln) => measureMdIndent((ln.match(/^[ \t]*/) || [""])[0]);
       const matchTaskItem = (ln) => ln.match(/^([ \t]*)[-*+•]\s+\[([ xX])\]\s+(.*)$/);
       const matchListItem = (ln) => {
-        const um = ln.match(/^([ \t]*)([-*•])([ \t]+)(.*)$/);
+        const um = ln.match(untrustedBasic ? /^([ \t]*)([-*+•])([ \t]+)(.*)$/ : /^([ \t]*)([-*•])([ \t]+)(.*)$/);
         if (um) {
           const indent = measureMdIndent(um[1]);
           const ci = listItemContentIndent(ln);
@@ -66150,7 +66211,7 @@
       for (let li = 0; li < lines.length; li++) {
         const line = lines[li];
         let m;
-        if (depth < 2 && (m = line.match(DETAILS_INLINE_RE))) {
+        if (!untrustedBasic && depth < 2 && (m = line.match(DETAILS_INLINE_RE))) {
           const detIndent = measureLineIndent(line);
           const detOwner = (!para.length && detIndent >= 2) ? findContOwner(detIndent, false) : -1;
           flushPara(); flushGallery();
@@ -66165,7 +66226,7 @@
           else out.push(detHtml);
           continue;
         }
-        if (depth < 2 && (m = line.match(DETAILS_OPEN_RE)) && !(m[3] || "").includes("&lt;/details&gt;")) {
+        if (!untrustedBasic && depth < 2 && (m = line.match(DETAILS_OPEN_RE)) && !(m[3] || "").includes("&lt;/details&gt;")) {
           const isOpen = !!m[1];
           const inlineSum = m[2];
           const inlineLead = (m[3] || "").trim();
@@ -66213,7 +66274,7 @@
           }
         }
         const imgLineIndent = measureLineIndent(line);
-        const imgItems = !(list && list.kind === "tree" && !para.length && imgLineIndent >= 2 && findContOwner(imgLineIndent, false) >= 0)
+        const imgItems = (!untrustedBasic && !(list && list.kind === "tree" && !para.length && imgLineIndent >= 2 && findContOwner(imgLineIndent, false) >= 0))
           ? parseImageOnlyLine(line, basePath)
           : null;
         if (imgItems) {
@@ -66282,7 +66343,7 @@
               const tag = k === 0 ? "th" : "td";
               const cellHtml = inline(val);
               const hasCode = tag === "td" && cellHtml.includes("<code");
-              const isStatus = tag === "td" && PURE_STATUS_HTML_RE.test(cellHtml.trim());
+              const isStatus = !untrustedBasic && tag === "td" && PURE_STATUS_HTML_RE.test(cellHtml.trim());
               if (isStatus && primaryStatusCol < 0) primaryStatusCol = k;
               return { val, isNum, al, tag, cellHtml, hasCode, isStatus };
             });
@@ -66310,7 +66371,10 @@
           }).join("");
           const lastNumCls = colNumeric[colCount - 1] ? " is-last-num" : "";
           const stackCls = canStackStatus ? " has-status-stack" : "";
-          const tblHtml = `<div class="md-table-card${lastNumCls}${stackCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp><div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div></div></div>`;
+          const tblCoreHtml = `<div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`;
+          const tblHtml = untrustedBasic
+            ? tblCoreHtml
+            : `<div class="md-table-card${lastNumCls}${stackCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp>${tblCoreHtml}</div></div>`;
           if (tblOwner >= 0) attachListBlock(tblOwner, { type: "html", html: tblHtml });
           else out.push(tblHtml);
           continue;
@@ -66348,8 +66412,8 @@
           continue;
         }
         if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushList(); out.push("<hr>"); continue; }
-        if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); const h = Math.min(m[1].length + 1, 4); out.push(`<h${h}>${inline(m[2])}</h${h}>`); continue; }
-        if ((m = matchTaskItem(line))) {
+        if ((m = line.match(untrustedBasic ? /^(#{1,6})\s+(.*)$/ : /^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); const h = Math.min(m[1].length + 1, untrustedBasic ? 6 : 4); out.push(`<h${h}>${inline(m[2])}</h${h}>`); continue; }
+        if (!untrustedBasic && (m = matchTaskItem(line))) {
           flushPara();
           const indent = measureMdIndent(m[1]);
           const done = m[2] !== " ";
@@ -66464,7 +66528,7 @@
                 list.pendingBlank = true;
                 continue;
               }
-              const nextTask = matchTaskItem(nextLn);
+              const nextTask = !untrustedBasic ? matchTaskItem(nextLn) : null;
               if (nextTask && measureMdIndent(nextTask[1]) >= list.stack[0].indent + 2) {
                 list.pendingBlank = true;
                 continue;
@@ -66529,7 +66593,7 @@
       return out.join("");
     };
     const excludeImgSet = opts?.excludePathImages;
-    const trailingImgs = opts?.includePathImages
+    const trailingImgs = (!untrustedBasic && opts?.includePathImages)
       ? extractImagePaths(rawSrc)
           .filter((p) => !(excludeImgSet && excludeImgSet.has(p.toLowerCase())))
           .map((p) => ({ path: p, alt: "" }))

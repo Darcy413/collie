@@ -17783,17 +17783,138 @@ dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"] .int-sheet-f
   overflow-wrap: anywhere;
 }
 .ev-peer-detail-body {
+  min-width: 0;
+  max-width: 100%;
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.62;
   color: var(--fg-2);
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
   max-height: 360px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   user-select: text;
   -webkit-user-select: text;
 }
+.ev-peer-detail-body > :first-child { margin-top: 0; }
+.ev-peer-detail-body > :last-child { margin-bottom: 0; }
+.ev-peer-detail-body p { margin: 0 0 .5em; }
+.ev-peer-detail-body p:last-child { margin-bottom: 0; }
+.ev-peer-detail-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: .7em 0 .3em;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--fg);
+  letter-spacing: -.01em;
+}
+.ev-peer-detail-body :is(h4, h5, h6) { font-size: 13px; }
+.ev-peer-detail-body strong { color: var(--fg); font-weight: 600; }
+.ev-peer-detail-body del { color: var(--fg-3); }
+.ev-peer-detail-body a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--link-ul);
+  text-underline-offset: 2.5px;
+  transition: text-decoration-color 140ms ease;
+}
+.ev-peer-detail-body a:hover,
+.ev-peer-detail-body a:focus-visible { text-decoration-color: var(--link-ul-hover); }
+.ev-peer-detail-body code {
+  font-family: var(--mono);
+  font-size: .86em;
+  line-height: inherit;
+  background: color-mix(in srgb, var(--bg-3) 58%, transparent);
+  color: var(--fg);
+  padding: .05em .32em;
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.ev-peer-detail-body pre {
+  margin: .42em 0 .55em;
+  padding: 8px 11px;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  tab-size: 4;
+  border: 0;
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font: 12px/1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ev-peer-detail-body pre code {
+  display: block;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: inherit;
+  overflow-wrap: inherit;
+  word-break: inherit;
+}
+.ev-peer-detail-body :is(ul, ol) {
+  margin: .28em 0 .52em;
+  padding-left: 1.4em;
+}
+.ev-peer-detail-body :is(ul, ol) :is(ul, ol) { margin: .2em 0 .24em; }
+.ev-peer-detail-body li { margin: .22em 0; padding-left: .08em; }
+.ev-peer-detail-body li::marker { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.ev-peer-detail-body li > p { margin: .22em 0; }
+.ev-peer-detail-body li > p:first-child { margin-top: 0; }
+.ev-peer-detail-body li > p:last-child { margin-bottom: 0; }
+.ev-peer-detail-body blockquote {
+  margin: .38em 0 .52em;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-2);
+  color: var(--fg-3);
+}
+.ev-peer-detail-body blockquote > :first-child { margin-top: 0; }
+.ev-peer-detail-body blockquote > :last-child { margin-bottom: 0; }
+.ev-peer-detail-body hr {
+  margin: .6em 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.ev-peer-detail-body .md-table {
+  margin: .42em 0 .55em;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.ev-peer-detail-body .md-table table {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ev-peer-detail-body .md-table :is(th, td) {
+  padding: 5px 12px 5px 0;
+  min-width: 4.5em;
+  overflow-wrap: anywhere;
+}
+.ev-peer-detail-body .md-table :is(th, td):last-child { padding-right: 0; }
+.ev-peer-detail-body .md-table thead th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  padding-top: 2px;
+  border-bottom-color: var(--line-2);
+}
+.ev-peer-detail-body .md-table tbody th {
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: normal;
+  padding-top: 5px;
+  border-bottom-color: var(--line);
+}
+.ev-peer-detail-body .md-table tbody tr:last-child :is(th, td) { border-bottom: 0; }
 .ev-peer-detail-status {
   display: flex;
   align-items: center;
