@@ -136,7 +136,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	case <-time.After(8 * time.Second):
 	}
 	s.sup.mu.Lock()
-	wkCwd, cwdFallback, cwdCreatedEmpty, wkTopic, wkMachine := wk.Cwd, wk.cwdFallbackNote, wk.cwdCreatedEmpty, wk.Topic, wk.Machine
+	wkCwd, cwdFallback, cwdCreatedEmpty, wkTopic, wkTopicWarn, wkMachine := wk.Cwd, wk.cwdFallbackNote, wk.cwdCreatedEmpty, wk.Topic, wk.topicLockWarning, wk.Machine
 	s.sup.mu.Unlock()
 	machineResp := wkMachine
 	if machineResp == "" {
@@ -154,6 +154,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	if wkTopic != "" {
 		res["topic"] = wkTopic
+	}
+	if wkTopicWarn != "" {
+		res["warning"] = wkTopicWarn
 	}
 	if wk.OriginEntry != "" {
 		res["origin_entry"] = wk.OriginEntry

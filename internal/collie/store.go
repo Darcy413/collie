@@ -135,6 +135,9 @@ type Worker struct {
 	// cwdCreatedEmpty is true when spawn auto-created a missing remote directory
 	// (other than ~) via /api/node/ensure-dir, signalling the repo is not cloned there yet.
 	cwdCreatedEmpty bool
+	// topicLockWarning holds an in-memory warning when spawn locked the worker's
+	// topic to the explicit --origin's existing topic instead of a conflicting --topic.
+	topicLockWarning string
 	// In-memory identity for work performed outside Super.mu. A stop attempt
 	// invalidates earlier observations even when its workspace remains open.
 	generation uint64

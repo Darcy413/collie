@@ -1982,7 +1982,7 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 	sp.mu.Lock()
 	now := time.Now()
 	re, effReID, reWarn := sp.resolveReplyQuoteLocked(reID, tp)
-	var workerWarn, resolvedWorker string
+	var workerWarn, resolvedWorker, topicWarn string
 	if re == nil && strings.TrimSpace(reID) == "" {
 		if wn := strings.TrimSpace(worker); wn != "" {
 			re, workerWarn = sp.workerProvenanceQuoteLocked(wn, tp, true)
@@ -2004,6 +2004,15 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 		}
 	}
 	originChain := sp.replyOriginChainLocked(re, effReID, now)
+	if strings.TrimSpace(reID) != "" && effReID != "" && tp != "" {
+		if lockedTopic := sp.explicitReplyTargetTopicLocked(re, effReID, originChain, now); lockedTopic != "" {
+			if topicsConflict(lockedTopic, tp) {
+				topicWarn = fmt.Sprintf("--re %s already belongs to topic %q; kept %q and ignored --topic %q",
+					strings.TrimSpace(reID), lockedTopic, lockedTopic, tp)
+			}
+			tp = lockedTopic
+		}
+	}
 	reFromFeishu := false
 	for _, oid := range originChain {
 		if ref := sp.findEntryLocked(oid); ref != nil && ref.Channel == feishuKind {
@@ -2249,14 +2258,18 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 			}
 		}
 	}
-	var warn string
+	var warnParts []string
 	if reWarn != "" {
-		warn = reWarn
+		warnParts = append(warnParts, reWarn)
 	} else if workerWarn != "" {
-		warn = workerWarn
+		warnParts = append(warnParts, workerWarn)
 	} else if strings.TrimSpace(reID) != "" && re == nil {
-		warn = "--re " + reID + " is not an event or message I know; the reply went out without it"
+		warnParts = append(warnParts, "--re "+reID+" is not an event or message I know; the reply went out without it")
 	}
+	if topicWarn != "" {
+		warnParts = append(warnParts, topicWarn)
+	}
+	warn := strings.Join(warnParts, "; ")
 	return e, explicitSupersededIDs, warn, nil
 }
 
