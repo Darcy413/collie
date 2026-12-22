@@ -148,7 +148,7 @@
   const TERM_SCROLLBACK = 600;
   const TERM_MIN_ROWS = 12;
   const TERM_MAX_ROWS = 80;
-  let mode = store.get("mode2", "chat");
+  let mode = "chat";
   let stream = null;
   let term = null;
   let size = { cols: 0, rows: 0 };
@@ -176,6 +176,22 @@
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   let detailPeekMode = "";
   var pendingDetailPeekPane = "";
+  function resetDetailSessionMode() {
+    mode = "chat";
+    shellMode = null;
+    detailPeekMode = "";
+  }
+  function openDetailChat(paneId) {
+    if (!paneId) return;
+    pendingDetailPeekPane = "";
+    const hash = "#/p/" + encodeURIComponent(paneId);
+    if (view === "pane" && current === paneId) {
+      if (!isShell() && curMode() !== "chat") setMode("chat");
+      return;
+    }
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
   function openDetailScreenPeek(paneId) {
     if (!paneId) return;
     pendingDetailPeekPane = paneId;
@@ -200,12 +216,6 @@
     pendingDetailPeekPane = "";
     if (isShell() || detailPeekMode === "screen") return;
     if (requested) {
-      detailPeekMode = "screen";
-      return;
-    }
-    if (prefs.devMode()) return;
-    const v = find(paneId);
-    if (v && v.name === ROUTER && isAgentAskVisible(v)) {
       detailPeekMode = "screen";
     }
   }
@@ -234,7 +244,7 @@
   }
   function setMode(m) {
     if (view === "pane" && isShell()) shellMode = m;
-    else if (prefs.devMode()) { detailPeekMode = ""; mode = m; store.set("mode2", m); }
+    else if (prefs.devMode()) { detailPeekMode = ""; mode = m; }
     else { detailPeekMode = m === "screen" ? "screen" : ""; }
     applyMode();
     if (view === "pane" && current) { closeStream(); resetChat(); resetScreen(); openStream(); }

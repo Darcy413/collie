@@ -51,6 +51,12 @@
     if (!resolveRouterPaneId(r)) return false;
     return !hasVisibleRouterAskCard(r);
   }
+  function openRouterSession(paneId = "") {
+    const p = String(paneId || "").trim() || resolveRouterPaneId(sup.router);
+    if (!p) { toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它")); return false; }
+    if (typeof openDetailChat === "function") openDetailChat(p); else location.hash = "#/p/" + encodeURIComponent(p);
+    return true;
+  }
   function openRouterTerminal(paneId = "") {
     const p = String(paneId || "").trim() || resolveRouterPaneId(sup.router);
     if (!p) {
@@ -698,6 +704,13 @@
     }
   }
 
+  function isPendingPaneLoginWall(paneId) {
+    const askObj = paneId ? pqAsksMap().get(paneId)?.a : null;
+    if (!askObj) return false;
+    const choices = Array.isArray(askObj.choices) ? askObj.choices : [];
+    const text = [askObj.question || "", askObj.screen || "", ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
+    return !!(text && loginAuthHintHTML(text));
+  }
   function openPendingAskContext(paneId) {
     if (!paneId) return;
     pendingOpen = false;
@@ -707,10 +720,8 @@
       openWorkerDrawer({ worker: ag.name, paneId: ag.pane_id || paneId });
       return;
     }
-    if (typeof openDetailScreenPeek === "function") {
-      openDetailScreenPeek(paneId);
-      return;
-    }
+    if (isPendingPaneLoginWall(paneId) && typeof openDetailScreenPeek === "function") { openDetailScreenPeek(paneId); return; }
+    if (typeof openDetailChat === "function") { openDetailChat(paneId); return; }
     location.hash = "#/p/" + encodeURIComponent(paneId);
   }
 

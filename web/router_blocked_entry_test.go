@@ -75,7 +75,7 @@ func TestRouterBlockedNoAskCardDirectTerminalEntry(t *testing.T) {
 		}
 	}
 
-	// 3. Shared openRouterTerminal helper reused by both router-open menu actions and direct entries.
+	// 3. Hoisted helpers for regular chat session open vs emergency blocked-without-ask terminal peek (zero TDZ).
 	for _, jsPair := range []struct {
 		name string
 		src  string
@@ -87,7 +87,12 @@ func TestRouterBlockedNoAskCardDirectTerminalEntry(t *testing.T) {
 			"function resolveRouterPaneId(",
 			"function hasVisibleRouterAskCard(",
 			"function isRouterBlockedNoAskCard(",
+			"function openRouterSession(",
 			"function openRouterTerminal(",
+			"function resetDetailSessionMode(",
+			"function openDetailChat(",
+			"function openDetailScreenPeek(",
+			"function syncDetailEntryPeek(",
 			"function renderRouterBlockedTermActionHTML(",
 		} {
 			if !strings.Contains(jsPair.src, want) {
@@ -280,6 +285,7 @@ function makeEl(id = "", tag = "DIV") {
         if (sel === "[data-router-term]" && cur.dataset?.routerTerm !== undefined) return cur;
         if (sel === "[data-router-nudge]" && cur.dataset?.routerNudge !== undefined) return cur;
         if (sel === "[data-chp-maint]" && cur.dataset?.chpMaint !== undefined) return cur;
+        if (sel === "[data-act]" && cur.dataset?.act !== undefined) return cur;
         cur = cur.parentElement;
       }
       return null;
@@ -395,6 +401,9 @@ async function runSuite(label, appSrc) {
   getEl("#mode-seg").appendChild(modeScreenBtn);
   getEl("#mode-seg").appendChild(modeLogBtn);
   getEl("#toasts", "DIV");
+  getEl("#worker-drawer", "ASIDE").hidden = true;
+  getEl("#thread-drawer", "ASIDE").hidden = true;
+  getEl("#file-view", "ASIDE").hidden = true;
 
   for (const [formSel, inputSel] of [
     ["#super-composer", "#super-input"],
@@ -413,7 +422,11 @@ async function runSuite(label, appSrc) {
   getEl("#re-draft")._qs[".re-t"] = makeEl("#re-draft .re-t");
   getEl("#re-draft")._qs["button"] = makeEl("#re-draft button");
 
-  const storage = new Map();
+  const storage = new Map([
+    ["collie.devMode", "true"],
+    ["collie.mode2", '"screen"'],
+    ["collie.wdMode", '"screen"'],
+  ]);
   const openedES = [];
   const docListeners = new Map();
   const winListeners = new Map();
@@ -551,6 +564,8 @@ async function runSuite(label, appSrc) {
     "    getView: () => view,",
     "    getCurrent: () => current,",
     "    curMode: () => curMode(),",
+    "    curWdMode: () => curWdMode(),",
+    "    setMode: (m) => setMode(m),",
     "    getDetailPeekMode: () => detailPeekMode,",
     "    setDevMode(on) { store.set('devMode', !!on); },",
     "    setModePref(m) { mode = m; store.set('mode2', m); },",
@@ -560,7 +575,12 @@ async function runSuite(label, appSrc) {
     "    setAsk(pane, entry) { const m = pqAsksMap(); if (entry == null) m.delete(pane); else m.set(pane, entry); },",
     "    loadSuperAsk: (pane, force) => loadSuperAsk(pane, force),",
     "    isRouterBlockedNoAskCard: (r) => isRouterBlockedNoAskCard(r),",
+    "    openRouterSession: (p) => openRouterSession(p),",
     "    openRouterTerminal: (p) => openRouterTerminal(p),",
+    "    openPendingAskContext: (p) => openPendingAskContext(p),",
+    "    openWorkerDrawer: (o) => openWorkerDrawer(o),",
+    "    closeWorkerDrawer: (o) => closeWorkerDrawer(o),",
+    "    switchWorkerMode: (m) => DrawerShell.switchWorkerMode(m),",
     "    renderSuper: () => renderSuper({ force: true }),",
     "    renderPendingBar: () => renderPendingBar({ skipJump: true }),",
     "    renderCollieHead: () => renderCollieHead(),",
@@ -583,6 +603,59 @@ async function runSuite(label, appSrc) {
   const routerBlockedAgent = { pane_id: "w1:p1", name: "collie", kind: "codex", status: "blocked", is_agent: true, cwd: "/repo", created_at: ts };
   const workerWorkingAgent = { pane_id: "w2:p1", name: "wk-1", kind: "claude", status: "working", is_agent: true, cwd: "/repo", created_at: ts };
   const workerBlockedAgent = { pane_id: "w3:p1", name: "wk-ask", kind: "claude", status: "blocked", is_agent: true, cwd: "/repo", created_at: ts };
+  const plainShell = { pane_id: "sh1:p1", name: "zsh", kind: "", status: "shell", is_agent: false, cwd: "/repo", created_at: ts };
+
+  // ── Case 0: Cold boot with devMode=true + historical localStorage mode2='screen' / wdMode='screen' still defaults Collie & worker sessions to chat ──
+  assert.equal(T.prefs.devMode(), true, label + ": pre-seeded devMode=true loaded");
+  assert.equal(T.store.get("mode2"), "screen", label + ": historical mode2='screen' present in localStorage");
+  assert.equal(T.store.get("wdMode"), "screen", label + ": historical wdMode='screen' present in localStorage");
+  T.setState({ ok: true, agents: [{ ...routerBlockedAgent, status: "working" }, workerWorkingAgent, workerBlockedAgent], shells: [plainShell], machines: oneMachine });
+  T.setSup({
+    router: { alive: true, status: "working", pane_id: "w1:p1", kind: "codex" },
+    entries: [], pending: [], pinned: [],
+    workers: [
+      { name: "wk-1", pane_id: "w2:p1", kind: "claude", status: "working", created_at: ts },
+      { name: "wk-ask", pane_id: "w3:p1", kind: "claude", status: "blocked", created_at: ts },
+    ],
+  });
+
+  // Opening Collie via regular router-open ([data-chp-maint="router-open"] and [data-act="router-open"]) defaults to chat
+  const bootMaintBtn = makeEl("boot-maint-router-open", "BUTTON");
+  bootMaintBtn.dataset.chpMaint = "router-open";
+  headPop.appendChild(bootMaintBtn);
+  doc.dispatchClick(bootMaintBtn);
+  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": cold-boot router-open navigates to router pane");
+  assert.equal(T.curMode(), "chat", label + ": devMode + historical mode2='screen' still opens Collie session in chat");
+  assert.equal(T.getDetailPeekMode(), "", label + ": regular router-open keeps detailPeekMode empty");
+
+  // User manually switches to terminal inside Collie session, then opens a worker session -> worker still defaults to chat
+  T.setMode("screen");
+  assert.equal(T.curMode(), "screen", label + ": manual setMode('screen') inside session switches to terminal");
+  locationObj.hash = "#/p/w2%3Ap1";
+  assert.equal(T.curMode(), "chat", label + ": opening worker pane after manual screen switch resets default to chat");
+
+  // Settings [data-act="router-open"] also opens Collie session in chat
+  T.setMode("screen");
+  assert.equal(T.curMode(), "screen", label + ": worker pane manually switched to terminal");
+  const actRouterBtn = makeEl("settings-router-open", "BUTTON");
+  actRouterBtn.dataset.act = "router-open";
+  doc.dispatchClick(actRouterBtn);
+  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": data-act=router-open navigates to router pane");
+  assert.equal(T.curMode(), "chat", label + ": data-act=router-open opens Collie session in chat");
+
+  // Plain non-agent shell still opens in terminal screen
+  locationObj.hash = "#/p/sh1%3Ap1";
+  assert.equal(T.curMode(), "screen", label + ": plain shell still defaults to terminal screen");
+
+  // Worker drawer also ignores historical wdMode='screen' and manual screen switch across workers
+  locationObj.hash = "#/collie";
+  T.openWorkerDrawer({ worker: "wk-1", paneId: "w2:p1", immediate: true });
+  assert.equal(T.curWdMode(), "chat", label + ": worker drawer defaults to chat despite devMode + historical wdMode='screen'");
+  T.switchWorkerMode("screen");
+  assert.equal(T.curWdMode(), "screen", label + ": manual switch inside worker drawer enters terminal screen");
+  T.openWorkerDrawer({ worker: "wk-ask", paneId: "w3:p1", immediate: true });
+  assert.equal(T.curWdMode(), "chat", label + ": switching to another worker resets worker drawer back to chat");
+  T.closeWorkerDrawer({ immediate: true });
 
   sandbox.CollieI18n.setLang("zh", { persist: false, notify: false });
   T.setDevMode(false);
@@ -604,6 +677,17 @@ async function runSuite(label, appSrc) {
   assert.equal(superWorking.querySelector("[data-router-term]"), null, label + ": asking:true must NOT render duplicate terminal link");
   assert.equal(stateHit.classList.contains("is-term-trig"), false, label + ": asking:true must NOT turn header state into term trigger");
   assert.equal(stateHit.hasAttribute("role"), false, label + ": asking:true header state has no button role");
+
+  // Regular ask card on Router (devMode OFF) must NOT force screen on direct #/p/<routerPane>, openPendingAskContext, or router-open
+  locationObj.hash = "#/p/w1%3Ap1";
+  assert.equal(T.curMode(), "chat", label + ": non-devMode router with regular ask card opens in chat (no auto screen peek)");
+  assert.equal(T.getDetailPeekMode(), "", label + ": regular ask card leaves detailPeekMode empty");
+  locationObj.hash = "#/collie";
+  T.openPendingAskContext("w1:p1");
+  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": openPendingAskContext navigates to router pane");
+  assert.equal(T.curMode(), "chat", label + ": openPendingAskContext for regular ask card enters chat instead of forcing terminal");
+  locationObj.hash = "#/collie";
+  T.setView("collie");
 
   // ── Case 2: /ask returns {asking:false} -> #pending-wrap hides, bottom link + topbar trigger appear ──
   askResponses["w1:p1"] = { asking: false };
@@ -695,15 +779,19 @@ async function runSuite(label, appSrc) {
   assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": keyboard Enter navigates to router pane");
   assert.equal(T.curMode(), "screen", label + ": keyboard Enter opens screen view");
 
-  // Reuses the same openRouterTerminal screen-peek path as header maintenance "查看 Collie 的终端"
-  locationObj.hash = "#/collie";
-  T.setView("collie");
+  // Regular header maintenance "router-open" opens chat (NOT emergency terminal), and returns to chat if already peeking screen
   const maintBtn = makeEl("maint-router-open", "BUTTON");
   maintBtn.dataset.chpMaint = "router-open";
   headPop.appendChild(maintBtn);
   doc.dispatchClick(maintBtn);
-  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": data-chp-maint=router-open navigates to router pane");
-  assert.equal(T.curMode(), "screen", label + ": data-chp-maint=router-open enters screen view via shared openRouterTerminal");
+  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": data-chp-maint=router-open stays on router pane");
+  assert.equal(T.curMode(), "chat", label + ": data-chp-maint=router-open switches active screen peek back to chat");
+  locationObj.hash = "#/collie";
+  T.setView("collie");
+  T.setModePref("screen");
+  doc.dispatchClick(maintBtn);
+  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": data-chp-maint=router-open from collie navigates to router pane");
+  assert.equal(T.curMode(), "chat", label + ": data-chp-maint=router-open enters chat even when blocked without ask card and mode2='screen'");
 
   // Mobile 390px viewport keeps .is-term-trig active (unlike desktop-only .is-side-trig)
   locationObj.hash = "#/collie";

@@ -10586,7 +10586,7 @@
       closeWorkerDrawer({ immediate: true });
     }
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
-    if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; closeStream(); }
+    if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; resetDetailSessionMode(); closeStream(); }
     if (view === "auto" && next !== "auto") { clearInterval(autoTimer); clearMemoryHighlights(); disconnectInboxObserver(); }
     if (view === "devices" && next !== "devices") { clearInterval(devTimer); devTimer = 0; disconnectDevAgentsObserver(); }
     if (view === "prefs" && next !== "prefs") { stopPhrasePreview(); }
@@ -10765,6 +10765,7 @@
         const paneChanged = lastRenderedPaneId !== id;
         lastRenderedPaneId = id;
         if (paneChanged) clearDetailModel(true);
+        if (prevView !== "pane" || prevId !== id) resetDetailSessionMode();
         syncDetailEntryPeek(id);
         applyMode();
         renderHead();
@@ -12946,7 +12947,7 @@
         }
         if (mAct === "quota") { window.__collieQuota?.open?.(); return; }
         if (mAct === "router-open") {
-          openRouterTerminal();
+          openRouterSession();
           return;
         }
         if (mAct === "router-restart") {
@@ -32207,6 +32208,12 @@
     if (!resolveRouterPaneId(r)) return false;
     return !hasVisibleRouterAskCard(r);
   }
+  function openRouterSession(paneId = "") {
+    const p = String(paneId || "").trim() || resolveRouterPaneId(sup.router);
+    if (!p) { toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它")); return false; }
+    if (typeof openDetailChat === "function") openDetailChat(p); else location.hash = "#/p/" + encodeURIComponent(p);
+    return true;
+  }
   function openRouterTerminal(paneId = "") {
     const p = String(paneId || "").trim() || resolveRouterPaneId(sup.router);
     if (!p) {
@@ -32854,6 +32861,13 @@
     }
   }
 
+  function isPendingPaneLoginWall(paneId) {
+    const askObj = paneId ? pqAsksMap().get(paneId)?.a : null;
+    if (!askObj) return false;
+    const choices = Array.isArray(askObj.choices) ? askObj.choices : [];
+    const text = [askObj.question || "", askObj.screen || "", ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
+    return !!(text && loginAuthHintHTML(text));
+  }
   function openPendingAskContext(paneId) {
     if (!paneId) return;
     pendingOpen = false;
@@ -32863,10 +32877,8 @@
       openWorkerDrawer({ worker: ag.name, paneId: ag.pane_id || paneId });
       return;
     }
-    if (typeof openDetailScreenPeek === "function") {
-      openDetailScreenPeek(paneId);
-      return;
-    }
+    if (isPendingPaneLoginWall(paneId) && typeof openDetailScreenPeek === "function") { openDetailScreenPeek(paneId); return; }
+    if (typeof openDetailChat === "function") { openDetailChat(paneId); return; }
     location.hash = "#/p/" + encodeURIComponent(paneId);
   }
 
@@ -37555,7 +37567,7 @@
   const TERM_SCROLLBACK = 600;
   const TERM_MIN_ROWS = 12;
   const TERM_MAX_ROWS = 80;
-  let mode = store.get("mode2", "chat");
+  let mode = "chat";
   let stream = null;
   let term = null;
   let size = { cols: 0, rows: 0 };
@@ -37583,6 +37595,22 @@
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   let detailPeekMode = "";
   var pendingDetailPeekPane = "";
+  function resetDetailSessionMode() {
+    mode = "chat";
+    shellMode = null;
+    detailPeekMode = "";
+  }
+  function openDetailChat(paneId) {
+    if (!paneId) return;
+    pendingDetailPeekPane = "";
+    const hash = "#/p/" + encodeURIComponent(paneId);
+    if (view === "pane" && current === paneId) {
+      if (!isShell() && curMode() !== "chat") setMode("chat");
+      return;
+    }
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
   function openDetailScreenPeek(paneId) {
     if (!paneId) return;
     pendingDetailPeekPane = paneId;
@@ -37607,12 +37635,6 @@
     pendingDetailPeekPane = "";
     if (isShell() || detailPeekMode === "screen") return;
     if (requested) {
-      detailPeekMode = "screen";
-      return;
-    }
-    if (prefs.devMode()) return;
-    const v = find(paneId);
-    if (v && v.name === ROUTER && isAgentAskVisible(v)) {
       detailPeekMode = "screen";
     }
   }
@@ -37641,7 +37663,7 @@
   }
   function setMode(m) {
     if (view === "pane" && isShell()) shellMode = m;
-    else if (prefs.devMode()) { detailPeekMode = ""; mode = m; store.set("mode2", m); }
+    else if (prefs.devMode()) { detailPeekMode = ""; mode = m; }
     else { detailPeekMode = m === "screen" ? "screen" : ""; }
     applyMode();
     if (view === "pane" && current) { closeStream(); resetChat(); resetScreen(); openStream(); }
@@ -51864,7 +51886,7 @@
   let wdTaskNote = "";
   let wdScrollRestoreGen = 0;
   let wdScrollRestoreActive = false;
-  let wdMode = store.get("wdMode", "chat");
+  let wdMode = "chat";
   let wdPeekMode = "";
   let wdComposerOpen = false;
   let wdWasLive = false;
@@ -55603,7 +55625,8 @@
       wdFromThread = fromThread;
       wdTaskTitle = title;
       wdTaskNote = note;
-      if (mode) wdMode = mode;
+      wdMode = mode || "chat";
+      wdPeekMode = "";
       wdComposerOpen = false;
     },
     setWorkerPaneId(paneId) { wdPaneId = paneId || ""; },
@@ -55616,13 +55639,15 @@
       wdFromThread = "";
       wdTaskTitle = "";
       wdTaskNote = "";
+      wdMode = "chat";
+      wdPeekMode = "";
       wdComposerOpen = false;
     },
     switchWorkerMode(nextM, { apply = true } = {}) {
       if (!nextM) return;
       if (prefs.devMode()) {
+        wdPeekMode = "";
         wdMode = nextM;
-        store.set("wdMode", nextM);
       } else {
         wdPeekMode = nextM === "screen" ? "screen" : "";
       }
@@ -58947,8 +58972,9 @@
   function curWdMode() {
     if (!wdPaneId || !find(wdPaneId)) return "chat";
     if (isWdShell()) return prefs.devMode() ? (wdMode === "chat" ? "screen" : wdMode) : "screen";
+    if (wdPeekMode === "screen") return "screen";
     if (prefs.devMode()) return wdMode;
-    return wdPeekMode === "screen" ? "screen" : "chat";
+    return "chat";
   }
   function wdCloseTarget(ctx = null) {
     const c = ctx || resolveWorkerContext();
@@ -59040,14 +59066,14 @@
     syncWdSummaryBar();
   }
   function syncDevModeUI() {
-    if (!prefs.devMode()) detailPeekMode = "";
+    if (!prefs.devMode()) resetDetailSessionMode();
     const viewerEl = $("#viewer");
     const prevPaneMode = viewerEl?.dataset?.mode || "";
     applyMode();
     if (view === "pane" && current && viewerEl?.dataset?.mode !== prevPaneMode) {
       closeStream(); resetChat(); resetScreen(); openStream();
     }
-    if (!prefs.devMode()) wdPeekMode = "";
+    if (!prefs.devMode()) { wdMode = "chat"; wdPeekMode = ""; }
     const prevWdMode = wdViewerEl?.dataset?.mode || "";
     applyWdModeUI();
     if (activeWorkerKey && wdPaneId && wdViewerEl?.dataset?.mode !== prevWdMode) {
@@ -69217,7 +69243,7 @@
         await closeLiveSession({ pane: v });
       }
       if (act === "router-open") {
-        openRouterTerminal();
+        openRouterSession();
       }
       if (act === "router-restart") {
         if (!confirm(tx("collie.restartConfirm", "重启 Collie？它会读自己的记忆恢复上下文，排队的消息不会丢。"))) return;

@@ -2118,7 +2118,7 @@
         await closeLiveSession({ pane: v });
       }
       if (act === "router-open") {
-        openRouterTerminal();
+        openRouterSession();
       }
       if (act === "router-restart") {
         if (!confirm(tx("collie.restartConfirm", "重启 Collie？它会读自己的记忆恢复上下文，排队的消息不会丢。"))) return;

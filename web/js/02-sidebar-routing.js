@@ -2188,7 +2188,7 @@
       closeWorkerDrawer({ immediate: true });
     }
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
-    if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; closeStream(); }
+    if (view === "pane" && (next !== "pane" || id !== current)) { detailPeekMode = ""; resetDetailSessionMode(); closeStream(); }
     if (view === "auto" && next !== "auto") { clearInterval(autoTimer); clearMemoryHighlights(); disconnectInboxObserver(); }
     if (view === "devices" && next !== "devices") { clearInterval(devTimer); devTimer = 0; disconnectDevAgentsObserver(); }
     if (view === "prefs" && next !== "prefs") { stopPhrasePreview(); }
@@ -2367,6 +2367,7 @@
         const paneChanged = lastRenderedPaneId !== id;
         lastRenderedPaneId = id;
         if (paneChanged) clearDetailModel(true);
+        if (prevView !== "pane" || prevId !== id) resetDetailSessionMode();
         syncDetailEntryPeek(id);
         applyMode();
         renderHead();

@@ -387,10 +387,9 @@ async function runSuite(label, appSrc) {
 //     outside-click listeners never collapse it on the same tick, and both
 //     .pending-main and .pending-more buttons keep accurate aria-expanded &
 //     aria-controls="pending-list".
-//  3. In non-devMode, opening a blocked router pane from the pending bar (or
-//     navigating directly to #/p/<routerPane>) enters detailPeekMode="screen"
-//     so #mode-seg (chat/screen tabs, log hidden) and /stream?mode=screen are
-//     immediately usable without locking the user in chat mode.
+//  3. In non-devMode, clicking the CLI login terminal button in the pending bar
+//     enters detailPeekMode="screen" (#mode-seg chat/screen tabs visible, log
+//     hidden), while direct #/p/<routerPane> navigation defaults to chat mode.
 func TestPendingQueueRouterLoginToggleAndDetailPeekJS(t *testing.T) {
 	t.Parallel()
 	requireNode(t)
@@ -753,13 +752,13 @@ async function runSuite(label, appSrc) {
   assert.equal(T.getDetailPeekMode(), "", label + ": detailPeekMode clears on chat switch");
   assert.equal(getEl("#mode-seg").hidden, true, label + ": #mode-seg hides again in chat mode when devMode is OFF");
 
-  // Navigating away clears peek state; direct navigation to blocked router pane also peeks screen.
+  // Navigating away clears peek state; direct navigation to router pane defaults to chat mode.
   locationObj.hash = "#/collie";
   assert.equal(T.getView(), "collie", label + ": returned to collie view");
   assert.equal(T.getDetailPeekMode(), "", label + ": leaving pane clears detailPeekMode");
   locationObj.hash = "#/p/w1%3Ap1";
-  assert.equal(T.curMode(), "screen", label + ": direct #/p/<routerPane> while blocked enters screen peek in non-devMode");
-  assert.equal(getEl("#mode-seg").hidden, false, label + ": direct blocked router entry reveals #mode-seg");
+  assert.equal(T.curMode(), "chat", label + ": direct #/p/<routerPane> defaults to chat mode without forcing terminal");
+  assert.equal(getEl("#mode-seg").hidden, true, label + ": default chat entry keeps #mode-seg hidden in non-devMode");
 
   // Navigating to a normal non-blocked worker pane keeps default chat mode.
   locationObj.hash = "#/p/w2%3Ap1";

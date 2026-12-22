@@ -29,7 +29,7 @@
   let wdTaskNote = "";
   let wdScrollRestoreGen = 0;
   let wdScrollRestoreActive = false;
-  let wdMode = store.get("wdMode", "chat");
+  let wdMode = "chat";
   let wdPeekMode = "";
   let wdComposerOpen = false;
   let wdWasLive = false;
@@ -3768,7 +3768,8 @@
       wdFromThread = fromThread;
       wdTaskTitle = title;
       wdTaskNote = note;
-      if (mode) wdMode = mode;
+      wdMode = mode || "chat";
+      wdPeekMode = "";
       wdComposerOpen = false;
     },
     setWorkerPaneId(paneId) { wdPaneId = paneId || ""; },
@@ -3781,13 +3782,15 @@
       wdFromThread = "";
       wdTaskTitle = "";
       wdTaskNote = "";
+      wdMode = "chat";
+      wdPeekMode = "";
       wdComposerOpen = false;
     },
     switchWorkerMode(nextM, { apply = true } = {}) {
       if (!nextM) return;
       if (prefs.devMode()) {
+        wdPeekMode = "";
         wdMode = nextM;
-        store.set("wdMode", nextM);
       } else {
         wdPeekMode = nextM === "screen" ? "screen" : "";
       }

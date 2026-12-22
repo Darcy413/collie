@@ -2140,7 +2140,7 @@
         }
         if (mAct === "quota") { window.__collieQuota?.open?.(); return; }
         if (mAct === "router-open") {
-          openRouterTerminal();
+          openRouterSession();
           return;
         }
         if (mAct === "router-restart") {

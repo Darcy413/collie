@@ -876,8 +876,9 @@
   function curWdMode() {
     if (!wdPaneId || !find(wdPaneId)) return "chat";
     if (isWdShell()) return prefs.devMode() ? (wdMode === "chat" ? "screen" : wdMode) : "screen";
+    if (wdPeekMode === "screen") return "screen";
     if (prefs.devMode()) return wdMode;
-    return wdPeekMode === "screen" ? "screen" : "chat";
+    return "chat";
   }
   function wdCloseTarget(ctx = null) {
     const c = ctx || resolveWorkerContext();
@@ -969,14 +970,14 @@
     syncWdSummaryBar();
   }
   function syncDevModeUI() {
-    if (!prefs.devMode()) detailPeekMode = "";
+    if (!prefs.devMode()) resetDetailSessionMode();
     const viewerEl = $("#viewer");
     const prevPaneMode = viewerEl?.dataset?.mode || "";
     applyMode();
     if (view === "pane" && current && viewerEl?.dataset?.mode !== prevPaneMode) {
       closeStream(); resetChat(); resetScreen(); openStream();
     }
-    if (!prefs.devMode()) wdPeekMode = "";
+    if (!prefs.devMode()) { wdMode = "chat"; wdPeekMode = ""; }
     const prevWdMode = wdViewerEl?.dataset?.mode || "";
     applyWdModeUI();
     if (activeWorkerKey && wdPaneId && wdViewerEl?.dataset?.mode !== prevWdMode) {
