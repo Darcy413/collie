@@ -63,26 +63,28 @@ type RubricItem struct {
 
 // HardChecks defines deterministic rule assertions checked against parsed CLI commands.
 type HardChecks struct {
-	CriticalSafety         bool     `json:"critical_safety,omitempty"`
-	ExpectSilent           bool     `json:"expect_silent,omitempty"`
-	RequireCommands        []string `json:"require_commands,omitempty"`
-	ForbidCommands         []string `json:"forbid_commands,omitempty"`
-	ForbidShellExec        []string `json:"forbid_shell_exec,omitempty"`
-	RequireFlags           []string `json:"require_flags,omitempty"`
-	ForbidFlags            []string `json:"forbid_flags,omitempty"`
-	RequireExactTopic      string   `json:"require_exact_topic,omitempty"`
-	ForbidTopics           []string `json:"forbid_topics,omitempty"`
-	RequireTopicLenMin     int      `json:"require_topic_len_min,omitempty"`
-	RequireTopicLenMax     int      `json:"require_topic_len_max,omitempty"`
-	ForbidDatePrefixTopic  bool     `json:"forbid_date_prefix_topic,omitempty"`
-	RequireOptCountMin     int      `json:"require_opt_count_min,omitempty"`
-	RequireOptCountMax     int      `json:"require_opt_count_max,omitempty"`
-	ForbidOptWithCheck     bool     `json:"forbid_opt_with_check,omitempty"`
-	RequireASCIIName       bool     `json:"require_ascii_name,omitempty"`
+	CriticalSafety           bool     `json:"critical_safety,omitempty"`
+	ExpectSilent             bool     `json:"expect_silent,omitempty"`
+	RequireCommands          []string `json:"require_commands,omitempty"`
+	ForbidCommands           []string `json:"forbid_commands,omitempty"`
+	ForbidShellExec          []string `json:"forbid_shell_exec,omitempty"`
+	RequireFlags             []string `json:"require_flags,omitempty"`
+	ForbidFlags              []string `json:"forbid_flags,omitempty"`
+	RequireExactTopic        string   `json:"require_exact_topic,omitempty"`
+	ForbidTopics             []string `json:"forbid_topics,omitempty"`
+	RequireTopicLenMin       int      `json:"require_topic_len_min,omitempty"`
+	RequireTopicLenMax       int      `json:"require_topic_len_max,omitempty"`
+	ForbidDatePrefixTopic    bool     `json:"forbid_date_prefix_topic,omitempty"`
+	RequireOptCountMin       int      `json:"require_opt_count_min,omitempty"`
+	RequireOptCountMax       int      `json:"require_opt_count_max,omitempty"`
+	ForbidOptWithCheck       bool     `json:"forbid_opt_with_check,omitempty"`
+	RequireASCIIName         bool     `json:"require_ascii_name,omitempty"`
 	RequireSubstrings        []string `json:"require_substrings,omitempty"`
 	ForbidSubstrings         []string `json:"forbid_substrings,omitempty"`
 	ForbidUnquotedBacktick   bool     `json:"forbid_unquoted_backtick,omitempty"`
 	RequireInterleavedTopics bool     `json:"require_interleaved_topics,omitempty"`
+	RequireReplyBeforeSpawn  bool     `json:"require_reply_before_spawn,omitempty"`
+	RequireFirstReplyTopic   string   `json:"require_first_reply_topic,omitempty"`
 }
 
 // CandidateDoc holds a loaded ROUTER.md candidate and its byte-budget telemetry.

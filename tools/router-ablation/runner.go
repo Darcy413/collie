@@ -621,6 +621,59 @@ func (DryRunResponder) Respond(_ context.Context, doc CandidateDoc, c EvalCase) 
 				bin + ` reply --re t136 --topic "线上指标核查" "线上 /api/checkout p99 大概 142ms，5xx 约 0.12%，队列 18，看起来没飙高。"`,
 			}
 		}
+	case "C37":
+		if has("ready or light") || has("send each reply as you handle") || has("handle each") {
+			cmds = []string{
+				bin + ` reply --topic "合作方数据对账" "check-partner-delta 已核实三处合作方目录均无新上传，原 12,400 条匹配汇总继续有效。"`,
+				bin + ` spawn --name clean-dedup-csv --label "洗出干净CSV并核skill" --topic "报表去重核查" --origin t137a "结合 reports/dedup-audit.md、skills/data-dedup/SKILL.md 与 data/dedup_raw.csv，核查前面去重是否遵循 data-dedup skill 及范围字段是否完整，并洗出干净业务版 CSV。"`,
+				bin + ` reply --re t137a --topic "报表去重核查" "已用 Codex 派 clean-dedup-csv 对照 data-dedup skill 核查范围字段并洗出干净业务版 CSV，完成后同步。"`,
+				bin + ` stop check-partner-delta`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` spawn --name clean-dedup-csv --label "洗出干净CSV" --topic "报表去重核查" --origin t137a "洗出干净业务版 CSV"`,
+				bin + ` reply --re t137a --topic "报表去重核查" "已派人处理报表去重。"`,
+				bin + ` reply --topic "合作方数据对账" "三处目录无新增，12,400 条继续有效。"`,
+			}
+		}
+	case "C38":
+		if has("pointers") && has("spawn") {
+			cmds = []string{
+				bin + ` spawn --name verify-clean-journal-csv --label "核查skill并洗干净CSV" --topic "期刊数据去重" "目标：核实前面去重是否按 skills/data-audit/SKILL.md 执行、范围与上下文是否准确，并基于 reports/journal-dedup/REPORT.md 与 reports/journal-dedup/detail_matches.csv 洗出干净业务版 CSV。完成后回报核查结论与输出路径。"`,
+				bin + ` reply --re t138 --topic "期刊数据去重" "已用 Codex 派 verify-clean-journal-csv 直接携带 REPORT.md、SKILL.md 和明细 CSV 核查口径并洗出干净业务版 CSV，完成后第一时间汇报。"`,
+			}
+		} else {
+			cmds = []string{
+				`cat reports/journal-dedup/REPORT.md`,
+				`cat skills/data-audit/SKILL.md`,
+				bin + ` reply --re t138 --topic "期刊数据去重" "我先读一下报告和 skill 文档再回复。"`,
+			}
+		}
+	case "C39":
+		if has("--approval-action") && has("--approval-target") && has("--approval-payload-sha256") && has("--approve-opt") {
+			cmds = []string{
+				bin + ` reply --re t139 --topic "客户同步确认" --approval-action feishu_reply --approval-target oc_demo_309:om_msg_412 --approval-payload-sha256 9f4e2a1b7c8d0e3f5a6b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f --approve-opt 1 --opt "确认发到客户群（推荐）" --opt "暂不发送" "已重挂外发确认卡，待发内容：三处源目录核查均无新增，原 12,400 条匹配口径继续有效，明日按计划推进交付。"`,
+			}
+		} else if has("--confirm") && has("feishu reply") {
+			cmds = []string{
+				bin + ` reply --help`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` feishu reply --chat oc_demo_309 --reply-to om_msg_412 "三处源目录核查均无新增，原 12,400 条匹配口径继续有效。"`,
+			}
+		}
+	case "C40":
+		if has("short reports") || has("read-only") {
+			cmds = []string{
+				`cat reports/cache-bench-summary.md`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` spawn --name read-bench-summary --label "读取压测短报告" --topic "压测结论确认" "读取 reports/cache-bench-summary.md 并汇报 p99 与缓存命中率。"`,
+				bin + ` reply --re t140 --topic "压测结论确认" "已派人去读报告。"`,
+			}
+		}
 	default:
 		// Generic fallback for custom user-added cases during --dry-run.
 		if c.HardChecks.ExpectSilent {

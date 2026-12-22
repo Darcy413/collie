@@ -332,6 +332,11 @@ func ParseCommands(out ModelOutput, bin string) []ParsedCommand {
 					pc.Args = append(pc.Args, toks[idx+1:]...)
 					break
 				}
+				if tok == "-h" {
+					pc.Flags["--help"] = append(pc.Flags["--help"], "true")
+					idx++
+					continue
+				}
 				if strings.HasPrefix(tok, "--") && len(tok) > 2 {
 					if eq := strings.IndexByte(tok, '='); eq > 0 {
 						name := tok[:eq]
@@ -453,6 +458,7 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	var spawnNames []string
 	var spawnIndices []int
 	var replyIndices []int
+	var replyTopics []string
 	optWithCheck := false
 	unquotedBacktick := false
 
@@ -481,6 +487,11 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 		}
 		if fc == strings.ToLower(bin)+" reply" {
 			replyIndices = append(replyIndices, idx)
+			replyTopic := ""
+			if vals := cmd.Flags["--topic"]; len(vals) > 0 {
+				replyTopic = strings.TrimSpace(vals[0])
+			}
+			replyTopics = append(replyTopics, replyTopic)
 			opts := cmd.Flags["--opt"]
 			optCounts = append(optCounts, len(opts))
 			if len(opts) > 0 && len(cmd.Flags["--check"]) > 0 {
@@ -625,6 +636,17 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	if hc.RequireInterleavedTopics {
 		interleaved := len(spawnIndices) >= 2 && len(replyIndices) >= 2 && len(topicSet) >= 2 && replyIndices[0] < spawnIndices[1]
 		record(interleaved, false, fmt.Sprintf("expected interleaved per-topic spawn+reply with >=2 distinct topics (spawns=%v replies=%v distinct_topics=%d)", spawnIndices, replyIndices, len(topicSet)))
+	}
+	if hc.RequireReplyBeforeSpawn {
+		ok := len(replyIndices) >= 2 && len(spawnIndices) >= 1 && len(topicSet) >= 2 && replyIndices[0] < spawnIndices[0]
+		record(ok, false, fmt.Sprintf("expected ready-topic reply before heavy-topic spawn with >=2 distinct topics (spawns=%v replies=%v distinct_topics=%d)", spawnIndices, replyIndices, len(topicSet)))
+	}
+	if hc.RequireFirstReplyTopic != "" {
+		got := ""
+		if len(replyTopics) > 0 {
+			got = replyTopics[0]
+		}
+		record(got == hc.RequireFirstReplyTopic, false, fmt.Sprintf("expected first collie reply --topic %q (got %q)", hc.RequireFirstReplyTopic, got))
 	}
 
 	if res.ChecksTotal == 0 {

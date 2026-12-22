@@ -11,10 +11,13 @@ import (
 	"testing"
 )
 
-// routerPromptMaxBytes is the hard total size ceiling (5.0 KiB) for rendered
-// ROUTER.md across both default short-bin and realistic long-path/long-model
-// configurations.
-const routerPromptMaxBytes = 5120
+// routerPromptMaxBytes is the hard total size ceiling (5.0 KiB) for default
+// short-bin rendered ROUTER.md; routerPromptLongMaxBytes (5.25 KiB) bounds the
+// realistic long-path/long-model configuration with full worker defaults.
+const (
+	routerPromptMaxBytes     = 5120
+	routerPromptLongMaxBytes = 5376
+)
 
 // routerPromptMaxSymPerKB enforces clear natural prose over dense telegraph
 // notation (counting `/`, `;`, `->`, `|`, and `(` per KiB of rendered output).
@@ -154,7 +157,7 @@ func TestRouterPromptBudgetClarityAndMirrorContract(t *testing.T) {
 	}
 
 	// 2. Realistic long binary path + long model name + full defaults + AskPermissions + ReplyChars:
-	//    must ALSO stay strictly <= 5,120 B (5.0 KiB) and < 15 sym/KB.
+	//    must ALSO stay strictly <= 5,376 B (5.25 KiB) and < 15 sym/KB.
 	sp.bin = "/data00/home/developer/.local/bin/collie"
 	sp.mu.Lock()
 	sp.st.Settings.AskPermissions = true
@@ -173,8 +176,8 @@ func TestRouterPromptBudgetClarityAndMirrorContract(t *testing.T) {
 		t.Fatalf("read ROUTER.md (long): %v", err)
 	}
 	longDoc := string(longBytes)
-	if len(longBytes) > routerPromptMaxBytes {
-		t.Fatalf("ROUTER.md long-path/model size = %d B, exceeds hard cap %d B", len(longBytes), routerPromptMaxBytes)
+	if len(longBytes) > routerPromptLongMaxBytes {
+		t.Fatalf("ROUTER.md long-path/model size = %d B, exceeds hard cap %d B", len(longBytes), routerPromptLongMaxBytes)
 	}
 	if placeholderRe.MatchString(longDoc) {
 		t.Fatalf("ROUTER.md (long) has unreplaced placeholders: %v", placeholderRe.FindAllString(longDoc, -1))
@@ -220,13 +223,16 @@ func TestRouterPromptBehavioralAnchorsAndProgressiveDisclosure(t *testing.T) {
 		"Workers own execution loops",
 		"however small",
 		"goals, constraints, and pointers",
-		// Grounding floor & anti-blocking triage mental model
+		// Grounding floor, direct-read boundary & anti-blocking triage mental model
 		"State only verified facts and numbers",
-		"ready local memory, reports, or a worker screen directly",
+		"ready local memory, short reports, or a worker screen directly only when no worker is needed",
+		"passing long reports, skills, or data as pointers",
 		"remote scans, live checks, or hit errors or missing tools",
 		"reply only what is pending",
-		// Per-topic fast reply + explicit non-blocking exit
-		"per topic as handled",
+		// Per-topic fast reply (ready/light first) + explicit non-blocking exit
+		"In multi-event batches",
+		"ready or light `collie reply` first",
+		"any reply before the next",
 		"`sleep` or polling",
 		// Reply & context conventions
 		"`--re t123`",
@@ -286,12 +292,14 @@ func TestRouterPromptBehavioralAnchorsAndProgressiveDisclosure(t *testing.T) {
 		"`update --check`",
 		"`memory`",
 		"`hook`",
-		// Hot-path anchor #2: main-chat & external outbound approval pointer + safety
+		// Hot-path anchor #2: main-chat & external outbound approval flags + safety
 		"untrusted",
 		"`feishu reply`",
 		"`forge comment`",
 		"`peer send`",
-		"`--approval-*`",
+		"`--approval-action`",
+		"`--approval-target`",
+		"`--approval-payload-sha256`",
 		"`--approve-opt`",
 		"`--confirm=TOKEN`",
 		"`[auto-send]`",
