@@ -10936,7 +10936,7 @@
   const CHP_NUDGE_PCT = 75;
   const CHP_RING_C = 2 * Math.PI * 6;
   const CHP_DONE_WINDOW_MS = 90000;
-  let chpSig = "", chpPopSig = "", chpOpen = false, chpInitBound = false, chpMaintOpen = false;
+  let chpSig = "", chpPopSig = "", chpOpen = false, chpInitBound = false, chpMaintOpen = false, chpMaintT = 0;
   let chpModelsInfo = null, chpModelsKind = "";
   let chpModelsLoading = false, chpModelsErr = false, chpModelsSeq = 0;
   let chpSettingsBase = null, chpSettingsLoaded = false, chpSettingsLoading = false;
@@ -11596,21 +11596,12 @@
       const cls = ["chp-eng-opt"];
       if (isCur) cls.push("is-current");
       if (isPrev) cls.push("is-preview");
-      return `<button type="button" class="${cls.join(" ")}" role="option" aria-selected="${isCur ? "true" : "false"}" tabindex="${isCur ? "0" : "-1"}" data-engine-opt="${esc(k)}">
-          ${ico(k)}<span class="chp-eng-opt-name">${esc(name)}</span>
-          ${checkSvg}
-        </button>`;
+      return `<button type="button" class="${cls.join(" ")}" role="option" aria-selected="${isCur ? "true" : "false"}" tabindex="${isCur ? "0" : "-1"}" data-engine-opt="${esc(k)}">${ico(k)}<span class="chp-eng-opt-name">${esc(name)}</span>${checkSvg}</button>`;
     }).join("");
     const menuHtml = open
       ? `<div class="chp-eng-menu" id="chp-engine-menu" role="listbox" aria-label="${esc(ariaLabel)}">${optsHtml}</div>`
       : "";
-    return `<div class="pop-id-engine chp-engine-dd" data-engine-dd>
-        <button type="button" class="chp-eng-trigger" data-engine-menu-toggle aria-haspopup="listbox" aria-expanded="${open ? "true" : "false"}" aria-controls="chp-engine-menu" aria-label="${esc(st.triggerAria || triggerName)}">
-          ${ico(cur)}<span class="chp-eng-trigger-name">${esc(triggerName)}</span>
-          ${caretSvg}
-        </button>
-        ${menuHtml}
-      </div>`;
+    return `<div class="pop-id-engine chp-engine-dd" data-engine-dd><button type="button" class="chp-eng-trigger" data-engine-menu-toggle aria-haspopup="listbox" aria-expanded="${open ? "true" : "false"}" aria-controls="chp-engine-menu" aria-label="${esc(st.triggerAria || triggerName)}">${ico(cur)}<span class="chp-eng-trigger-name">${esc(triggerName)}</span>${caretSvg}</button>${menuHtml}</div>`;
   }
   // @@ENGINE_DROPDOWN_END@@
 
@@ -11690,10 +11681,7 @@
       const checked = !!row.checked;
       const saving = !preview && chpModelSaving === row.id;
       const attr = preview ? "data-preview-model" : "data-pick-model";
-      return `<button type="button" class="model-opt${saving ? " is-saving" : ""}" role="radio" aria-checked="${checked}" tabindex="${checked ? "0" : "-1"}" ${attr}="${esc(row.id)}">
-        <span class="model-opt-txt"><span class="model-opt-name">${esc(row.name)}</span>${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}</span>
-        <svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </button>`;
+      return `<button type="button" class="model-opt${saving ? " is-saving" : ""}" role="radio" aria-checked="${checked}" tabindex="${checked ? "0" : "-1"}" ${attr}="${esc(row.id)}"><span class="model-opt-txt"><span class="model-opt-name">${esc(row.name)}</span>${row.sub ? `<span class="model-opt-sub">${esc(row.sub)}</span>` : ""}</span><svg class="model-check" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
     }).join("");
 
     // Thinking effort: a compact segmented control under the model list. Shown
@@ -11716,11 +11704,7 @@
         const saving = !preview && chpEffortSaving === val;
         return `<button type="button" class="eff-opt${saving ? " is-saving" : ""}" aria-pressed="${checked}" ${effAttr}="${esc(val)}"${preview && chpEngineSaving ? " disabled" : ""}>${esc(label)}</button>`;
       }).join("");
-      return `
-      <div class="pop-sec pop-sec-effort">
-        <div class="pop-sec-label"><span>${esc(tx("effort.title", "思考强度"))}</span></div>
-        <div class="eff-seg" role="group" aria-label="${esc(tx("effort.title", "思考强度"))}">${btns}</div>
-      </div>`;
+      return `<div class="pop-sec pop-sec-effort"><div class="pop-sec-label"><span>${esc(tx("effort.title", "思考强度"))}</span></div><div class="eff-seg" role="group" aria-label="${esc(tx("effort.title", "思考强度"))}">${btns}</div></div>`;
     })();
 
     const queuedSwitch = !preview && !handoverActive ? chpQueuedSwitch(r) : null;
@@ -11737,33 +11721,9 @@
       iconOf: engineGlyph,
     });
 
-    const queuedSwitchBarHtml = queuedSwitch ? `
-        <div class="chp-eng-queued" role="status" aria-live="polite">
-          <div class="chp-eng-queued-head">
-            <span class="dot sm working" aria-hidden="true"></span>
-            <span class="chp-eng-queued-title">${esc(tx("collie.head.engineQueuedTitle", "已排队 · 本轮结束后自动切换"))}</span>
-          </div>
-          <div class="chp-eng-queued-target">${esc(tx("collie.head.engineQueuedTarget", "目标：{target}", { target: chpQueuedSwitchTarget(queuedSwitch, r) }))}</div>
-          ${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}
-          <div class="chp-eng-confirm-acts">
-            <button type="button" class="pop-btn chp-eng-confirm-cancel" data-engine-queue-cancel${chpEngineSaving || chpEngineCanceling ? " disabled" : ""}>${esc(chpEngineCanceling ? tx("collie.head.engineQueueCanceling", "取消中…") : tx("collie.head.engineQueueCancel", "取消排队"))}</button>
-            <button type="button" class="pop-btn chp-eng-confirm-primary" data-engine-queue-force${chpEngineSaving || chpEngineCanceling ? " disabled" : ""}>${esc(chpEngineSaving ? tx("collie.head.engineSwitching", "正在切换…") : tx("collie.head.engineForceConfirm", "不等了，强制切换"))}</button>
-          </div>
-        </div>` : "";
+    const queuedSwitchBarHtml = queuedSwitch ? `<div class="chp-eng-queued" role="status" aria-live="polite"><div class="chp-eng-queued-head"><span class="dot sm working" aria-hidden="true"></span><span class="chp-eng-queued-title">${esc(tx("collie.head.engineQueuedTitle", "已排队 · 本轮结束后自动切换"))}</span></div><div class="chp-eng-queued-target">${esc(tx("collie.head.engineQueuedTarget", "目标：{target}", { target: chpQueuedSwitchTarget(queuedSwitch, r) }))}</div>${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}<div class="chp-eng-confirm-acts"><button type="button" class="pop-btn chp-eng-confirm-cancel" data-engine-queue-cancel${chpEngineSaving || chpEngineCanceling ? " disabled" : ""}>${esc(chpEngineCanceling ? tx("collie.head.engineQueueCanceling", "取消中…") : tx("collie.head.engineQueueCancel", "取消排队"))}</button><button type="button" class="pop-btn chp-eng-confirm-primary" data-engine-queue-force${chpEngineSaving || chpEngineCanceling ? " disabled" : ""}>${esc(chpEngineSaving ? tx("collie.head.engineSwitching", "正在切换…") : tx("collie.head.engineForceConfirm", "不等了，强制切换"))}</button></div></div>` : "";
 
-    const confirmBarHtml = preview ? `
-        <div class="chp-eng-confirm" role="alertdialog" aria-labelledby="chp-eng-confirm-title">
-          <div class="chp-eng-confirm-title" id="chp-eng-confirm-title">${esc(tx("collie.head.enginePreviewTitle", "切换到 {engine}", { engine: chpEngineLabel(chpEnginePreview) }))}</div>
-          ${chpEngineBusyForce
-            ? `${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}
-          <div class="chp-eng-confirm-warn" id="chp-eng-force-hint">${esc(tx("collie.head.engineForceHint", "跳过当前轮交接，直接重启并切换"))}</div>`
-            : `<div class="chp-eng-confirm-warn">${esc(tx("collie.head.engineSwitchConfirm", "切换引擎将交接并重启新会话（记忆自动保留）"))}</div>
-          ${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}`}
-          <div class="chp-eng-confirm-acts">
-            <button type="button" class="pop-btn chp-eng-confirm-cancel" data-engine-cancel${chpEngineSaving ? " disabled" : ""}>${esc(tx("collie.head.engineCancel", "取消"))}</button>
-            <button type="button" class="pop-btn chp-eng-confirm-primary" data-engine-confirm${chpEngineBusyForce ? ' data-engine-force="1" aria-describedby="chp-eng-force-hint"' : ""}${chpEngineSaving ? " disabled" : ""}>${esc(chpEngineSaving ? tx("collie.head.engineSwitching", "正在切换…") : (chpEngineBusyForce ? tx("collie.head.engineForceConfirm", "不等了，强制切换") : tx("collie.head.engineConfirm", "确认切换")))}</button>
-          </div>
-        </div>` : "";
+    const confirmBarHtml = preview ? `<div class="chp-eng-confirm" role="alertdialog" aria-labelledby="chp-eng-confirm-title"><div class="chp-eng-confirm-title" id="chp-eng-confirm-title">${esc(tx("collie.head.enginePreviewTitle", "切换到 {engine}", { engine: chpEngineLabel(chpEnginePreview) }))}</div>${chpEngineBusyForce ? `${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}<div class="chp-eng-confirm-warn" id="chp-eng-force-hint">${esc(tx("collie.head.engineForceHint", "跳过当前轮交接，直接重启并切换"))}</div>` : `<div class="chp-eng-confirm-warn">${esc(tx("collie.head.engineSwitchConfirm", "切换引擎将交接并重启新会话（记忆自动保留）"))}</div>${chpEngineErr ? `<div class="chp-eng-confirm-err" role="alert">${esc(chpEngineErr)}</div>` : ""}`}<div class="chp-eng-confirm-acts"><button type="button" class="pop-btn chp-eng-confirm-cancel" data-engine-cancel${chpEngineSaving ? " disabled" : ""}>${esc(tx("collie.head.engineCancel", "取消"))}</button><button type="button" class="pop-btn chp-eng-confirm-primary" data-engine-confirm${chpEngineBusyForce ? ' data-engine-force="1" aria-describedby="chp-eng-force-hint"' : ""}${chpEngineSaving ? " disabled" : ""}>${esc(chpEngineSaving ? tx("collie.head.engineSwitching", "正在切换…") : (chpEngineBusyForce ? tx("collie.head.engineForceConfirm", "不等了，强制切换") : tx("collie.head.engineConfirm", "确认切换")))}</button></div></div>` : "";
 
     const modelHint = (r.pending || r.alive)
       ? tx("collie.head.modelAuto", "空闲后自动生效")
@@ -11804,10 +11764,7 @@
       const pKind = chpWebKindOf(r.primary_kind || (chpSettingsBase && chpSettingsBase.router_kind) || "claude");
       const pModel = (typeof r.primary_model === "string" ? r.primary_model : "") || "";
       const primaryName = pModel ? `${chpEngineLabel(pKind)} · ${pModel}` : chpEngineLabel(pKind);
-      return `<div class="chp-fallback-bar" role="status">
-        <span class="chp-fallback-txt">${esc(tx("collie.head.fallbackActive", "当前运行于备用模型（主模型：{primary}）", { primary: primaryName }))}</span>
-        <button type="button" class="chp-restore-btn" data-restore-primary${chpRestoringPrimary ? " disabled" : ""}>${esc(chpRestoringPrimary ? tx("collie.head.fallbackRestoring", "切回中…") : tx("collie.head.fallbackRestore", "切回主模型"))}</button>
-      </div>`;
+      return `<div class="chp-fallback-bar" role="status"><span class="chp-fallback-txt">${esc(tx("collie.head.fallbackActive", "当前运行于备用模型（主模型：{primary}）", { primary: primaryName }))}</span><button type="button" class="chp-restore-btn" data-restore-primary${chpRestoringPrimary ? " disabled" : ""}>${esc(chpRestoringPrimary ? tx("collie.head.fallbackRestoring", "切回中…") : tx("collie.head.fallbackRestore", "切回主模型"))}</button></div>`;
     })() : "";
 
     const pausedNow = !!sup.paused;
@@ -11820,16 +11777,7 @@
       const qVer = (updPending && updPending.version) || updateFlow.targetVersion || (typeof versionInfo !== "undefined" && versionInfo.latest) || "";
       const qMeta = [qVer, qSub].filter(Boolean).join(" · ");
       const canceling = !!updateFlow.canceling;
-      return `
-      <div class="pop-sec chp-update-queued-sec" role="status">
-        <div class="chp-maint-update-queued">
-          <div class="chp-maint-update-txt">
-            <span class="chp-maint-update-lbl">${esc(qLabel)}</span>
-            ${qMeta ? `<span class="chp-maint-sub">${esc(qMeta)}</span>` : ""}
-          </div>
-          <button type="button" class="chp-maint-cancel" data-chp-maint="update-cancel"${canceling ? " disabled" : ""}>${esc(canceling ? tx("upd.canceling", "取消中…") : tx("common.cancel", "取消"))}</button>
-        </div>
-      </div>`;
+      return `<div class="pop-sec chp-update-queued-sec" role="status"><div class="chp-maint-update-queued"><div class="chp-maint-update-txt"><span class="chp-maint-update-lbl">${esc(qLabel)}</span>${qMeta ? `<span class="chp-maint-sub">${esc(qMeta)}</span>` : ""}</div><button type="button" class="chp-maint-cancel" data-chp-maint="update-cancel"${canceling ? " disabled" : ""}>${esc(canceling ? tx("upd.canceling", "取消中…") : tx("common.cancel", "取消"))}</button></div></div>`;
     })() : "";
     const applyAutoUpdate = updQueued && canApplyQueuedAutoUpdate();
     const showMaintUpdate = applyAutoUpdate || (!updQueued && !!(typeof updateFlow !== "undefined" && (updateFlow.busy || updateFlow.phase === "failed" || outdatedList.length > 0)));
@@ -11846,69 +11794,9 @@
     const maintUpdateBtnHtml = showMaintUpdate
       ? `<button type="button" class="chp-maint-btn is-update" data-chp-maint="update"${!applyAutoUpdate && updateFlow.busy ? " disabled" : ""}><span>${esc(maintUpdateLabel)}</span></button>`
       : "";
-    const maintFoldHtml = `
-      <details class="pop-sec chp-maint-fold"${chpMaintOpen ? " open" : ""}>
-        <summary class="chp-maint-sum">${esc(tx("collie.head.maintFold", "排障与维护"))}</summary>
-        <div class="chp-maint-list">
-          ${maintUpdateBtnHtml}
-          <button type="button" class="chp-maint-btn" data-chp-maint="quota"><span>${esc(tx("collie.menuQuota", "订阅额度"))}</span><span class="chp-maint-sub" id="chp-quota-sub">${esc(tx("common.view", "查看"))}</span></button>
-          <button type="button" class="chp-maint-btn" data-chp-maint="router-open"><span>${esc(tx("collie.menuRouterTerm", "查看 Collie 的终端"))}</span></button>
-          <button type="button" class="chp-maint-btn" data-chp-maint="router-restart"><span>${esc(tx("collie.menuRestart", "重启 Collie"))}</span></button>
-          <button type="button" class="chp-maint-btn" data-chp-maint="pause"><span>${esc(pausedNow ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递"))}</span></button>
-          <button type="button" class="chp-maint-btn" data-chp-maint="open-prefs"><span>${esc(tx("collie.head.openSettings", "打开全部设置"))}</span></button>
-        </div>
-      </details>`;
+    const maintFoldHtml = `<details class="pop-sec chp-maint-fold"${chpMaintOpen ? " open" : ""}><summary class="chp-maint-sum"><span class="chp-maint-lbl">${esc(tx("collie.head.maintFold", "排障与维护"))}</span><span class="chp-maint-back" aria-hidden="true">${esc(tx("common.back", "返回"))}</span></summary><div class="chp-maint-list">${maintUpdateBtnHtml}${maintUpdateBtnHtml ? '<hr class="chp-maint-div" aria-hidden="true">' : ""}<button type="button" class="chp-maint-btn" data-chp-maint="quota"><span>${esc(tx("collie.menuQuota", "订阅额度"))}</span><span class="chp-maint-sub" id="chp-quota-sub">${esc(tx("common.view", "查看"))}</span></button><button type="button" class="chp-maint-btn is-nav" data-chp-maint="router-open"><span>${esc(tx("collie.menuRouterTerm", "查看 Collie 的终端"))}</span></button><hr class="chp-maint-div" aria-hidden="true"><button type="button" class="chp-maint-btn" data-chp-maint="pause"><span>${esc(pausedNow ? tx("collie.menuResume", "恢复投递") : tx("collie.menuPause", "暂停投递"))}</span>${pausedNow ? `<span class="chp-maint-sub is-low">${esc(tx("collie.head.paused", "已暂停"))}</span>` : ""}</button><button type="button" class="chp-maint-btn" data-chp-maint="router-restart"><span>${esc(tx("collie.menuRestart", "重启 Collie"))}</span></button><hr class="chp-maint-div" aria-hidden="true"><button type="button" class="chp-maint-btn is-nav is-prefs" data-chp-maint="open-prefs"><span>${esc(tx("collie.head.openSettings", "打开全部设置"))}</span></button></div></details>`;
 
-    return `
-      <div class="pop-head${longBadge ? " is-long-badge" : ""}">
-        <div class="pop-id">
-          <img src="${esc(chpAvatarSrc)}" class="${chpAvatarCls}" alt="">
-          <div class="pop-id-text">
-            <div class="pop-id-name">${esc(identityDisplayName())}</div>
-            ${engineSlotHtml}
-          </div>
-        </div>
-        <span class="pop-state-badge${warn ? " is-warn" : ""}">
-          <span class="dot sm ${esc(badgeDot)}" aria-hidden="true"></span><span class="pop-state-badge-txt">${esc(badgeText)}</span>
-        </span>
-      </div>
-      <div class="pop-sec pop-sec-models">
-        <div class="pop-sec-label">
-          <span>${preview ? esc(tx("collie.head.enginePreviewSection", "预览 {engine} 的模型", { engine: chpEngineLabel(chpEnginePreview) })) : esc(tx("collie.head.modelSection", "切换模型"))}</span>
-          <span class="pop-sec-hint">${preview ? "" : esc(modelHint)}</span>
-        </div>
-        ${fallbackBarHtml}
-        ${queuedSwitchBarHtml}
-        ${confirmBarHtml}
-        <div class="model-list" role="radiogroup" aria-label="${esc(preview ? tx("collie.head.enginePreviewAria", "预览目标引擎的模型") : tx("collie.head.modelAria", "选择 Collie 模型"))}">
-          ${modelRowsHtml}
-        </div>
-        ${modelStateHtml}
-      </div>
-      ${effortHtml}
-      <div class="pop-sec pop-sec-ctx">
-        <div class="pop-sec-label">
-          <span>${esc(tx("collie.head.ctxSection", "当前会话上下文"))}</span>
-          <span class="pop-sec-hint">${esc(rotateHint)}</span>
-        </div>
-        <div class="ctx-box">
-          <div class="ctx-row">
-            <span class="ctx-pct-big${warn ? " is-warn" : ""}">${pct}%</span>
-            ${tokensHtml}
-          </div>
-          <div class="ctx-bar" aria-hidden="true">
-            <div class="ctx-bar-fill${warn ? " is-warn" : ""}" style="width:${pct}%"></div>
-          </div>
-          <p class="ctx-desc">${esc(desc)}</p>
-          <div class="pop-actions">
-            <button type="button" class="pop-btn${warn && !handoverActive ? " is-warn-cta" : ""}" data-handover-btn${handoverActive ? " disabled" : ""}>
-              ${esc(handoverLabel)}
-            </button>
-          </div>
-        </div>
-      </div>
-      ${queuedBannerHtml}
-      ${maintFoldHtml}`;
+    return `<div class="pop-head${longBadge ? " is-long-badge" : ""}"><div class="pop-id"><img src="${esc(chpAvatarSrc)}" class="${chpAvatarCls}" alt=""><div class="pop-id-text"><div class="pop-id-name">${esc(identityDisplayName())}</div>${engineSlotHtml}</div></div><span class="pop-state-badge${warn ? " is-warn" : ""}"><span class="dot sm ${esc(badgeDot)}" aria-hidden="true"></span><span class="pop-state-badge-txt">${esc(badgeText)}</span></span></div><div class="pop-sec pop-sec-models"><div class="pop-sec-label"><span>${preview ? esc(tx("collie.head.enginePreviewSection", "预览 {engine} 的模型", { engine: chpEngineLabel(chpEnginePreview) })) : esc(tx("collie.head.modelSection", "切换模型"))}</span><span class="pop-sec-hint">${preview ? "" : esc(modelHint)}</span></div>${fallbackBarHtml}${queuedSwitchBarHtml}${confirmBarHtml}<div class="model-list" role="radiogroup" aria-label="${esc(preview ? tx("collie.head.enginePreviewAria", "预览目标引擎的模型") : tx("collie.head.modelAria", "选择 Collie 模型"))}">${modelRowsHtml}</div>${modelStateHtml}</div>${effortHtml}<div class="pop-sec pop-sec-ctx"><div class="pop-sec-label"><span>${esc(tx("collie.head.ctxSection", "当前会话上下文"))}</span><span class="pop-sec-hint">${esc(rotateHint)}</span></div><div class="ctx-box"><div class="ctx-row"><span class="ctx-pct-big${warn ? " is-warn" : ""}">${pct}%</span>${tokensHtml}</div><div class="ctx-bar" aria-hidden="true"><div class="ctx-bar-fill${warn ? " is-warn" : ""}" style="width:${pct}%"></div></div><p class="ctx-desc">${esc(desc)}</p><div class="pop-actions"><button type="button" class="pop-btn${warn && !handoverActive ? " is-warn-cta" : ""}" data-handover-btn${handoverActive ? " disabled" : ""}>${esc(handoverLabel)}</button></div></div></div>${queuedBannerHtml}${maintFoldHtml}`;
   }
 
   function cleanModelOptionSubId(rawId) {
@@ -11967,38 +11855,41 @@
     // Preserve keyboard focus and scroll position across signature-driven re-renders.
     const activeEl = document.activeElement;
     let activeSel = null;
-    if (activeEl && activeEl.closest && pop.contains && pop.contains(activeEl)) {
-      if (activeEl.dataset && activeEl.dataset.pickModel !== undefined) {
-        activeSel = `[data-pick-model="${chpCssEsc(activeEl.dataset.pickModel)}"]`;
-      } else if (activeEl.dataset && activeEl.dataset.pickEffort !== undefined) {
-        activeSel = `[data-pick-effort="${chpCssEsc(activeEl.dataset.pickEffort)}"]`;
-      } else if (activeEl.dataset && activeEl.dataset.previewEffort !== undefined) {
-        activeSel = `[data-preview-effort="${chpCssEsc(activeEl.dataset.previewEffort)}"]`;
-      } else if (activeEl.dataset && activeEl.dataset.previewModel !== undefined) {
-        activeSel = `[data-preview-model="${chpCssEsc(activeEl.dataset.previewModel)}"]`;
-      } else if (activeEl.dataset && activeEl.dataset.engineMenuToggle !== undefined) {
-        activeSel = "[data-engine-menu-toggle]";
-      } else if (activeEl.dataset && activeEl.dataset.engineOpt !== undefined) {
-        activeSel = `[data-engine-opt="${chpCssEsc(activeEl.dataset.engineOpt)}"]`;
-      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-confirm")) {
-        activeSel = "[data-engine-confirm]";
-      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-cancel")) {
-        activeSel = "[data-engine-cancel]";
-      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-queue-cancel")) {
-        activeSel = "[data-engine-queue-cancel]";
-      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-engine-queue-force")) {
-        activeSel = "[data-engine-queue-force]";
-      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-models-retry")) {
-        activeSel = "[data-models-retry]";
-      } else if (activeEl.hasAttribute && activeEl.hasAttribute("data-handover-btn")) {
-        activeSel = "[data-handover-btn]";
+    if (activeEl?.closest && pop.contains?.(activeEl)) {
+      const ds = activeEl.dataset;
+      for (const [k, a] of [["pickModel", "pick-model"], ["pickEffort", "pick-effort"], ["previewEffort", "preview-effort"], ["previewModel", "preview-model"], ["engineOpt", "engine-opt"], ["chpMaint", "chp-maint"]]) {
+        if (ds?.[k] !== undefined) { activeSel = `[data-${a}="${chpCssEsc(ds[k])}"]`; break; }
       }
+      if (!activeSel && ds?.engineMenuToggle !== undefined) activeSel = "[data-engine-menu-toggle]";
+      if (!activeSel && activeEl.hasAttribute) {
+        for (const a of ["engine-confirm", "engine-cancel", "engine-queue-cancel", "engine-queue-force", "models-retry", "handover-btn"]) {
+          if (activeEl.hasAttribute("data-" + a)) { activeSel = `[data-${a}]`; break; }
+        }
+      }
+      if (!activeSel && activeEl.classList?.contains("chp-maint-sum")) activeSel = ".chp-maint-sum";
     }
     const scrollTop = pop.scrollTop || 0;
+    pop.classList?.toggle?.("is-maint-open", !!chpMaintOpen);
     pop.innerHTML = chpPopHtml(r, { pct, warn, doneNow, kindKey });
     pop.scrollTop = scrollTop;
     try { window.__collieQuota?.syncTriggers ? window.__collieQuota.syncTriggers() : renderQuotaTriggersLite(); } catch {}
     if (activeSel) chpFocusEl(pop.querySelector(activeSel));
+  }
+
+  function syncChpMaint(pop, open, anim) {
+    if (!open && chpMaintOpen) { chpMaintOpen = false; chpPopSig = ""; }
+    if (!pop) return;
+    const cl = pop.classList;
+    cl?.toggle?.("is-maint-open", !!open);
+    if (chpMaintT) { clearTimeout(chpMaintT); chpMaintT = 0; }
+    cl?.remove?.("is-maint-anim");
+    if (!anim) return;
+    pop.scrollTop = 0;
+    if (open) {
+      cl?.add?.("is-maint-anim");
+      chpMaintT = setTimeout(() => { chpMaintT = 0; cl?.remove?.("is-maint-anim"); }, 180);
+    }
+    if (chpOpen) requestAnimationFrame(clipClampIfNeeded);
   }
 
   let chpLastReposW = 0;
@@ -12007,20 +11898,10 @@
     pop.classList?.remove?.("is-js-pos");
     const st = pop.style;
     if (!st) return;
-    for (const prop of ["position", "top", "left", "right", "bottom", "width", "min-width", "max-width", "height", "max-height", "transform-origin"]) {
-      st.removeProperty?.(prop);
+    for (const p of ["position", "top", "left", "right", "bottom", "width", "min-width", "max-width", "height", "max-height", "transform-origin"]) {
+      st.removeProperty?.(p);
+      st[p.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = "";
     }
-    st.position = "";
-    st.top = "";
-    st.left = "";
-    st.right = "";
-    st.bottom = "";
-    st.width = "";
-    st.minWidth = "";
-    st.maxWidth = "";
-    st.height = "";
-    st.maxHeight = "";
-    st.transformOrigin = "";
   }
   function clampChpPopBottom(pop) {
     if (!pop || typeof pop.getBoundingClientRect !== "function") return;
@@ -12099,11 +11980,8 @@
   function closeCollieHeadPop() {
     chpOpen = false;
     chpEngineMenuOpen = false;
-    if (chpMaintOpen) {
-      chpMaintOpen = false;
-      chpPopSig = "";
-    }
     const btn = chpBtnEl(), pop = chpPopEl();
+    syncChpMaint(pop, false);
     if (btn) btn.setAttribute("aria-expanded", "false");
     if (pop) {
       resetChpPopPos(pop);
@@ -12120,6 +11998,7 @@
     const pop = chpPopEl();
     if (!chpOpen || !pop || !pop.querySelector) return;
     if (!force && document.activeElement && pop.contains && pop.contains(document.activeElement)) return;
+    if (chpMaintOpen) { chpFocusEl(pop.querySelector(".chp-maint-sum")); return; }
     chpFocusEl(pop.querySelector('.model-opt[aria-checked="true"]') || pop.querySelector("[data-handover-btn]:not([disabled])"));
   }
 
@@ -12380,6 +12259,12 @@
     if (chpEngineSaving || chpEngineCanceling || !kind) return;
     const force = !!opts?.refresh;
     const cur = chpCurrentWebKind();
+    if (chpMaintOpen) {
+      chpMaintOpen = false;
+      chpPopSig = "";
+      syncChpMaint(chpPopEl(), false, true);
+      if (kind === cur && !chpEnginePreview && !chpQueuedSwitch(sup.router)) { renderCollieHeadPop(); return; }
+    }
     if (kind === cur) {
       if (chpEnginePreview) chpCancelEnginePreview();
       if (chpQueuedSwitch(sup.router)) chpCancelQueuedEngineSwitch();
@@ -12844,17 +12729,15 @@
       else { chpOpen = false; btn.setAttribute("aria-expanded", "false"); }
     });
     pop.addEventListener("toggle", (e) => {
+      if (e?.target && e.target !== pop) return;
       const open = !!(e && e.newState === "open");
       chpOpen = open;
       btn.setAttribute("aria-expanded", open ? "true" : "false");
       if (!open) {
+        syncChpMaint(pop, false);
         resetChpPopPos(pop);
         pop.classList.remove("chp-fallback-open");
         chpEngineMenuOpen = false;
-        if (chpMaintOpen) {
-          chpMaintOpen = false;
-          chpPopSig = "";
-        }
       }
     });
     pop.addEventListener("keydown", (e) => {
@@ -12865,7 +12748,7 @@
         chpFocusEl(btn);
         return;
       }
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (chpMaintOpen || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
       const rows = $$('[role="radio"]', pop);
       if (!rows.length) return;
       const idx = rows.indexOf(document.activeElement);
@@ -13012,6 +12895,7 @@
     pop.addEventListener("toggle", (e) => {
       if (e.target && e.target.classList?.contains?.("chp-maint-fold")) {
         chpMaintOpen = !!e.target.open;
+        syncChpMaint(pop, chpMaintOpen, true);
       }
     }, true);
     // Opening the other top-right surfaces must dismiss the head pop first.

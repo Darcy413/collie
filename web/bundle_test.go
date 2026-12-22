@@ -202,12 +202,15 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		"      || c > 0",
 		"      ? a",
 		"      : b;",
+		"    const contNullish = (a || 0)",
+		"      | (b || 0)",
+		"      ?? c;",
 		"    const arrowNl = (x) =>",
 		"      x + 1;",
 		"    const cmpHtml = a < !b;",
 		"    let dec = 3; const decCmp = dec-- > 0;",
 		"    const retRe = (() => { return /ab\\/c/.test('ab/c'); })();",
-		"    return { r1: r1.test(s), r2: r2.test('/'), r3: r3.test(']/'), hit, d1, d2, d3, d4, d5, sum, sub, tern, contLogic, arrow: arrowNl(4), cmpHtml, decCmp, retRe };",
+		"    return { r1: r1.test(s), r2: r2.test('/'), r3: r3.test(']/'), hit, d1, d2, d3, d4, d5, sum, sub, tern, contLogic, contNullish, arrow: arrowNl(4), cmpHtml, decCmp, retRe };",
 		"  }",
 		"  function asiMultilineBlock() {",
 		"    return /*",
@@ -231,14 +234,16 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		"    true() { return true; }",
 		"  }",
 		"  function boolFoldingEdgeCases(a, b) {",
-		"    const obj = { true: 1, false: 2, ok: true, no: false };",
+		"    const obj = { true: 1, false: 2, undefined: 3, ok: true, no: false, un: undefined, };",
+		"    const sparse = [1, ,];",
+		"    const dense = [0.5, 10.5, undefined,];",
 		"    const ternary = a ? true : false;",
 		"    const ltBool = a < true;",
 		"    const proto = true.toString() + ':' + false['toString']();",
 		"    const pow = true ** 2;",
 		"    let sw = 0;",
-		"    switch (b) { case true: sw = 1; break; case false: sw = 2; break; }",
-		"    return { k1: obj.true, k2: obj?.false, ok: obj.ok, no: obj.no, ternary, ltBool, proto, pow, sw, m: new Priv().true(), arr: [true, false], not: !true, eq: a === false };",
+		"    switch (b) { case true: sw = 1; break; case false: sw = 2; break; case undefined: sw = 3; break; }",
+		"    return { k1: obj.true, k2: obj?.false, k3: obj.undefined, ok: obj.ok, no: obj.no, un: obj.un === undefined, sparseLen: sparse.length, dense, ternary, ltBool, proto, pow, sw, m: new Priv().true(), arr: [true, false,], not: !true, eq: a === false, half: (0.25 + 0.5) };",
 		"  }",
 	}, "\n")
 
@@ -281,15 +286,21 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		`/[\]/]+/g`,
 		"return 7",
 		"a+ +b;",
-		"{true:1,false:2,ok:!0,no:!1}",
+		"{true:1,false:2,undefined:3,ok:!0,no:!1,un:void 0}",
+		"sparse=[1,,]",
+		"dense=[.5,10.5,void 0]",
+		"arr:[!0,!1]",
+		"half:(.25+.5)",
 		"true.toString()",
 		"false['toString']()",
 		"true**2",
 		"obj.true",
 		"obj?.false",
+		"obj.undefined",
 		"return!0",
 		"case!0:",
 		"case!1:",
+		"case void 0:",
 	} {
 		if !strings.Contains(outStr, keep) {
 			t.Fatalf("stripped JS lost literal/token %q:\n%s", keep, outStr)
@@ -388,6 +399,10 @@ func TestStripServedCSSEdgeCases(t *testing.T) {
 			t.Fatalf("stripped CSS missing expected fragment %q\ngot:\n%s", want, got)
 		}
 	}
+	srcHex := `.x { color: #ffffff; background: #11aa22; border-color: #123456; content: "#ffffff"; }`
+	if gotHex := string(stripServedCSS([]byte(srcHex))); gotHex != `.x{color:#fff;background:#1a2;border-color:#123456;content:"#ffffff"}` {
+		t.Fatalf("stripServedCSS hex shortening mismatch: got %q", gotHex)
+	}
 }
 
 func TestStripServedHTMLEdgeCases(t *testing.T) {
@@ -434,8 +449,7 @@ func TestStripServedHTMLEdgeCases(t *testing.T) {
 	for _, want := range []string{
 		"      /* keep inline style indent & comment */\n      body { margin: 0; }\n",
 		"      // keep inline script comment & indent\n      const x = \"<!-- not an HTML comment -->\";\n",
-		`<div title="a > b" data-note="<!-- keep attr -->">`,
-		"<span>1 < 2</span><span>3</span>",
+		`<div title="a > b" data-note="<!-- keep attr -->"><span>1 < 2</span><span>3</span>`,
 		"<pre>\n        keep pre indentation\n\n        and blank lines\n      </pre>",
 		"<textarea>  keep textarea  </textarea>",
 		"\n<body>\n<div",

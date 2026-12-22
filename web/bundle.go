@@ -323,6 +323,7 @@ func stripJSCommentLines(src []byte) []byte {
 	canStartSemiDrop := false
 	stmtStart := true
 	inFuncDecl := false
+	afterNewKw := false
 	lineStart := true
 	var identBuf [16]byte
 
@@ -673,9 +674,9 @@ func stripJSCommentLines(src []byte) []byte {
 			}
 			if c == ':' || c == '}' || c == ')' || c == ']' || c == ',' || c == ';' ||
 				(c == '.' && prev != '.' && !(prev >= '0' && prev <= '9') && (i+1 >= n || src[i+1] != '.')) ||
-				(c == '?' && i+1 < n && (src[i+1] == ' ' || src[i+1] == '\t' || src[i+1] == '.') && prev != '?') ||
+				(c == '?' && i+1 < n && (src[i+1] == ' ' || src[i+1] == '\t' || src[i+1] == '.' || (src[i+1] == '?' && (i+2 >= n || src[i+2] != '='))) && prev != '?') ||
 				(c == '&' && i+1 < n && src[i+1] == '&' && (i+2 >= n || src[i+2] != '=') && prev != '&') ||
-				(c == '|' && i+1 < n && src[i+1] == '|' && (i+2 >= n || src[i+2] != '=') && prev != '|') ||
+				(c == '|' && prev != '|' && (i+1 >= n || (src[i+1] != '=' && !(src[i+1] == '|' && i+2 < n && src[i+2] == '=')))) ||
 				(prev == '+' && prev2 != '+' && c != '+' && c != '=') ||
 				(prev == '-' && prev2 != '-' && c != '-' && c != '=') ||
 				prev == '*' || prev == '%' || prev == '^' || prev == '<' {
@@ -698,6 +699,11 @@ func stripJSCommentLines(src []byte) []byte {
 			continue
 		}
 		if c == '`' {
+			if exprAllowed && len(out) >= 2 && out[len(out)-1] == ' ' && isIdentPart(out[len(out)-2]) {
+				// Reserved expression keywords (return, throw, case, typeof, etc.) cannot tag
+				// template literals, so eliding the space before `` ` `` is always spec-safe.
+				out = out[:len(out)-1]
+			}
 			tmplStack = append(tmplStack, 0)
 			out = append(out, c)
 			afterDot = false
@@ -707,10 +713,12 @@ func stripJSCommentLines(src []byte) []byte {
 			lastSemiSafeDrop = false
 			stmtStart = false
 			inFuncDecl = false
+			afterNewKw = false
 			i++
 			continue
 		}
 		if c == '{' {
+			afterNewKw = false
 			if len(tmplStack) > 0 && tmplStack[len(tmplStack)-1] > 0 {
 				tmplStack[len(tmplStack)-1]++
 			}
@@ -731,6 +739,8 @@ func stripJSCommentLines(src []byte) []byte {
 		if c == '}' {
 			if lastSemiSafeDrop && len(out) > 0 && out[len(out)-1] == ';' {
 				out = out[:len(out)-1]
+			} else if len(out) >= 2 && out[len(out)-1] == ',' && out[len(out)-2] != '{' && out[len(out)-2] != ',' {
+				out = out[:len(out)-1]
 			}
 			out = append(out, c)
 			exprAllowed = true
@@ -740,6 +750,7 @@ func stripJSCommentLines(src []byte) []byte {
 			canStartSemiDrop = true
 			lastSemiSafeDrop = false
 			inFuncDecl = false
+			afterNewKw = false
 			if len(tmplStack) > 0 && tmplStack[len(tmplStack)-1] > 0 {
 				tmplStack[len(tmplStack)-1]--
 				if tmplStack[len(tmplStack)-1] > 0 && len(braceStack) > 0 {
@@ -756,6 +767,7 @@ func stripJSCommentLines(src []byte) []byte {
 		}
 		lastSemiSafeDrop = false
 		if c == '(' {
+			afterNewKw = false
 			if inFuncDecl {
 				parenStack = append(parenStack, 2)
 				inFuncDecl = false
@@ -773,6 +785,9 @@ func stripJSCommentLines(src []byte) []byte {
 			continue
 		}
 		if c == ')' {
+			if len(out) >= 2 && out[len(out)-1] == ',' && out[len(out)-2] != '(' && out[len(out)-2] != ',' {
+				out = out[:len(out)-1]
+			}
 			var pKind byte
 			if len(parenStack) > 0 {
 				pKind = parenStack[len(parenStack)-1]
@@ -785,6 +800,7 @@ func stripJSCommentLines(src []byte) []byte {
 			inFuncDecl = false
 			afterDot = false
 			lastKwParen = 0
+			afterNewKw = false
 			out = append(out, c)
 			i++
 			continue
@@ -795,8 +811,11 @@ func stripJSCommentLines(src []byte) []byte {
 				i++
 			}
 			word := src[start:i]
-			foldedBool := false
-			if !afterDot && exprAllowed && (len(word) == 4 && string(word) == "true" || len(word) == 5 && string(word) == "false") {
+			foldedLit := false
+			isTrue := len(word) == 4 && string(word) == "true"
+			isFalse := len(word) == 5 && string(word) == "false"
+			isUndef := !afterNewKw && len(word) == 9 && string(word) == "undefined"
+			if !afterDot && exprAllowed && (isTrue || isFalse || isUndef) {
 				var prevNS byte
 				for k := len(out) - 1; k >= 0; k-- {
 					if b := out[k]; b != ' ' && b != '\t' && b != '\n' && b != '\r' {
@@ -815,25 +834,29 @@ func stripJSCommentLines(src []byte) []byte {
 						next2 = src[p+1]
 					}
 				}
-				safeBool := next != '.' && next != '[' && next != '(' && next != '`' && next != '*' &&
+				safeLit := next != '.' && next != '[' && next != '(' && next != '`' && next != '*' &&
 					!(next == '?' && next2 == '.') &&
 					!(next == '=' && next2 != '=') &&
 					!(next == '/' && (next2 == '*' || next2 == '/')) &&
 					!(next == ':' && (prevNS == '{' || prevNS == ',' || prevNS == ';' || prevNS == '}' || prevNS == 0)) &&
 					!((prevNS == '{' || prevNS == '}' || prevNS == ';' || prevNS == 0) && (next == ';' || next == '}' || next == '=' || next == '(' || next == ':'))
-				if safeBool {
-					if len(out) >= 2 && out[len(out)-1] == ' ' && out[len(out)-2] != '<' && canDropJSSpace(out[len(out)-2], '!') {
-						out = out[:len(out)-1]
-					}
-					if len(word) == 4 {
-						out = append(out, '!', '0')
+				if safeLit {
+					if isUndef {
+						out = append(out, "void 0"...)
 					} else {
-						out = append(out, '!', '1')
+						if len(out) >= 2 && out[len(out)-1] == ' ' && out[len(out)-2] != '<' && canDropJSSpace(out[len(out)-2], '!') {
+							out = out[:len(out)-1]
+						}
+						if isTrue {
+							out = append(out, '!', '0')
+						} else {
+							out = append(out, '!', '1')
+						}
 					}
-					foldedBool = true
+					foldedLit = true
 				}
 			}
-			if !foldedBool {
+			if !foldedLit {
 				out = append(out, word...)
 			}
 			if afterDot {
@@ -843,6 +866,7 @@ func stripJSCommentLines(src []byte) []byte {
 				canStartSemiDrop = true
 				stmtStart = false
 				inFuncDecl = false
+				afterNewKw = false
 				afterDot = false
 			} else {
 				wlen := len(word)
@@ -850,6 +874,7 @@ func stripJSCommentLines(src []byte) []byte {
 					copy(identBuf[:wlen], word)
 					wstr := string(identBuf[:wlen])
 					exprAllowed = isRegexKeyword(identBuf[:wlen])
+					afterNewKw = wstr == "new"
 					// Preserve `for await (...)` header flag across `await`.
 					if !(lastKwParen == 1 && wstr == "await") {
 						lastKwParen = condParenKind(identBuf[:wlen])
@@ -873,12 +898,16 @@ func stripJSCommentLines(src []byte) []byte {
 					afterCtrlBlockHead = false
 					canStartSemiDrop = true
 					stmtStart = false
+					afterNewKw = false
 					// Keep inFuncDecl if it's a long function name (>16 chars).
 				}
 			}
 			continue
 		}
-		if (c >= '0' && c <= '9') || c == ']' {
+		if c == ']' {
+			if len(out) >= 2 && out[len(out)-1] == ',' && out[len(out)-2] != '[' && out[len(out)-2] != ',' {
+				out = out[:len(out)-1]
+			}
 			out = append(out, c)
 			exprAllowed = false
 			afterDot = false
@@ -887,6 +916,26 @@ func stripJSCommentLines(src []byte) []byte {
 			canStartSemiDrop = true
 			stmtStart = false
 			inFuncDecl = false
+			afterNewKw = false
+			i++
+			continue
+		}
+		if c >= '0' && c <= '9' {
+			if c == '0' && !afterDot && i+2 < n && src[i+1] == '.' && src[i+2] >= '0' && src[i+2] <= '9' &&
+				(len(out) == 0 || (!isIdentPart(out[len(out)-1]) && out[len(out)-1] != '.' && out[len(out)-1] != '?')) {
+				// Shorten leading-zero fractional literal `0.5` -> `.5`.
+				i++
+				continue
+			}
+			out = append(out, c)
+			exprAllowed = false
+			afterDot = false
+			lastKwParen = 0
+			afterCtrlBlockHead = false
+			canStartSemiDrop = true
+			stmtStart = false
+			inFuncDecl = false
+			afterNewKw = false
 			i++
 			continue
 		}
@@ -953,6 +1002,7 @@ func stripJSCommentLines(src []byte) []byte {
 		out = append(out, c)
 		afterDot = false
 		lastKwParen = 0
+		afterNewKw = false
 		afterCtrlBlockHead = false
 		if c == ';' {
 			lastSemiSafeDrop = canStartSemiDrop
@@ -1050,6 +1100,19 @@ func stripServedCSS(src []byte) []byte {
 		return true
 	}
 
+	isHexDigit := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+	}
+	hexEq := func(a, b byte) bool {
+		if a >= 'A' && a <= 'F' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'F' {
+			b += 'a' - 'A'
+		}
+		return a == b
+	}
+
 	i := 0
 	for i < n {
 		c := src[i]
@@ -1111,6 +1174,14 @@ func stripServedCSS(src []byte) []byte {
 		if c == '\'' || c == '"' {
 			inStr = c
 		}
+		if c == '#' && i+6 < n && len(out) > 0 && (out[len(out)-1] == ':' || out[len(out)-1] == ' ' || out[len(out)-1] == ',' || out[len(out)-1] == '(') &&
+			isHexDigit(src[i+1]) && isHexDigit(src[i+2]) && isHexDigit(src[i+3]) && isHexDigit(src[i+4]) && isHexDigit(src[i+5]) && isHexDigit(src[i+6]) &&
+			(i+7 == n || !isCSSWordByte(src[i+7])) &&
+			hexEq(src[i+1], src[i+2]) && hexEq(src[i+3], src[i+4]) && hexEq(src[i+5], src[i+6]) {
+			out = append(out, '#', src[i+1], src[i+3], src[i+5])
+			i += 7
+			continue
+		}
 		out = append(out, c)
 		i++
 
@@ -1155,6 +1226,8 @@ func stripServedHTML(src []byte) []byte {
 	out := make([]byte, 0, n)
 	rawTag := ""
 	inTag := false
+	curTagBlock := false
+	lastTagBlock := false
 	var attrQuote byte
 	lineStart := true
 
@@ -1178,6 +1251,34 @@ func stripServedHTML(src []byte) []byte {
 		return sep == '>' || sep == ' ' || sep == '\t' || sep == '\n' || sep == '\r' || sep == '/'
 	}
 
+	isBlockTagAt := func(pos int) bool {
+		if pos >= n || src[pos] != '<' {
+			return false
+		}
+		p := pos + 1
+		isClose := p < n && src[p] == '/'
+		if isClose {
+			p++
+			if matchTagName(p, "svg") || matchTagName(p, "body") {
+				return true
+			}
+		}
+		for _, tag := range []string{
+			"div", "section", "nav", "aside", "header", "footer", "main", "dialog",
+			"form", "ul", "ol", "li", "tr", "thead", "tbody", "tfoot", "table", "template",
+			"head", "meta", "link", "script", "style", "p", "h1", "h2", "h3", "h4",
+			"h5", "h6", "fieldset", "legend", "article", "details", "summary", "hr", "title", "html",
+			"search", "dl", "dt", "dd", "figure", "figcaption", "menu", "noscript",
+			"option", "optgroup", "path", "circle", "rect", "ellipse", "line", "polyline", "polygon",
+			"g", "defs", "stop", "clippath", "lineargradient", "radialgradient", "symbol", "use", "mask", "filter",
+		} {
+			if matchTagName(p, tag) {
+				return true
+			}
+		}
+		return false
+	}
+
 	i := 0
 	for i < n {
 		if rawTag != "" {
@@ -1191,6 +1292,7 @@ func stripServedHTML(src []byte) []byte {
 					i++
 				}
 				rawTag = ""
+				lastTagBlock = false
 				lineStart = false
 				continue
 			}
@@ -1228,6 +1330,8 @@ func stripServedHTML(src []byte) []byte {
 			}
 			if c == '>' {
 				inTag = false
+				lastTagBlock = curTagBlock
+				curTagBlock = false
 				out = append(out, c)
 				lineStart = false
 				i++
@@ -1249,7 +1353,15 @@ func stripServedHTML(src []byte) []byte {
 				for len(out) > 0 && (out[len(out)-1] == ' ' || out[len(out)-1] == '\t') {
 					out = out[:len(out)-1]
 				}
-				if len(out) > 0 && out[len(out)-1] != '\n' {
+				p := i + 1
+				for p < n && (src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n') {
+					p++
+				}
+				canElideBlockNl := len(out) > 0 && out[len(out)-1] == '>' &&
+					!bytes.HasSuffix(out, []byte("<body>")) &&
+					!(p < n && src[p] == '<' && matchTagName(p+1, "body")) &&
+					(isBlockTagAt(p) || (lastTagBlock && p < n && src[p] == '<'))
+				if !canElideBlockNl && len(out) > 0 && out[len(out)-1] != '\n' {
 					out = append(out, '\n')
 				}
 				lineStart = true
@@ -1302,7 +1414,12 @@ func stripServedHTML(src []byte) []byte {
 			}
 			if i+1 < n && ((src[i+1] >= 'a' && src[i+1] <= 'z') || (src[i+1] >= 'A' && src[i+1] <= 'Z') || src[i+1] == '/') {
 				inTag = true
+				curTagBlock = isBlockTagAt(i)
+			} else {
+				lastTagBlock = false
 			}
+		} else if !inTag {
+			lastTagBlock = false
 		}
 		out = append(out, c)
 		i++
