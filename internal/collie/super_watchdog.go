@@ -1132,6 +1132,12 @@ func (sp *Super) runRouterNudge(parent context.Context, attempt *liveAgent, mins
 			nudgePrompt = fmt.Sprintf("%s: screen unchanged for %dm; interrupted. Resume your pending events.", routerRetryMark, mins)
 		}
 		err = sp.s.herdr.Prompt(ctx, attempt.Pane, nudgePrompt)
+		if err != nil && isAgentBlockedWorkingErr(err) {
+			if rr, rerr := sp.s.herdr.Read(ctx, attempt.Pane, "detection", "text", 0); rerr == nil && screenLooksIdle(rr.Text) {
+				log.Printf("router nudge: herdr reported working on idle screen %s; falling back to direct dispatch", attempt.Pane)
+				err = sp.s.herdr.PromptPaneDirect(ctx, attempt.Pane, nudgePrompt)
+			}
+		}
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

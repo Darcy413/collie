@@ -305,7 +305,7 @@ func (b *piRPCBridge) startPi(ctx context.Context) error {
 	rpcArgs := piRPCArgs(b.cfg)
 	cmd := exec.CommandContext(ctx, b.cfg.Bin, rpcArgs...)
 	cmd.Dir = b.cfg.Cwd
-	cmd.Env = piEnv(os.Environ())
+	cmd.Env = stripHerdrHookEnv(piEnv(os.Environ()))
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err

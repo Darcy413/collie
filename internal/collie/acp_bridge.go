@@ -323,7 +323,7 @@ func (b *acpBridge) startACP(ctx context.Context) error {
 	// soon as the input loop cancels ctx, before close/EOF can flush sessions.
 	cmd := exec.Command(b.cfg.Bin, acpArgs...)
 	cmd.Dir = b.cfg.Cwd
-	cmd.Env = b.provider.BuildEnv(os.Environ(), b.cfg)
+	cmd.Env = stripHerdrHookEnv(b.provider.BuildEnv(os.Environ(), b.cfg))
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -1712,6 +1712,8 @@ func (b *acpBridge) inputLoop(ctx context.Context, cancel context.CancelFunc, re
 					}
 				} else if working && sid != "" {
 					b.notifyACP("session/cancel", map[string]any{"sessionId": sid})
+				} else if !working {
+					b.reportAgent("idle", "")
 				}
 			case "ctrl_c":
 				b.stateMu.Lock()
@@ -1809,10 +1811,18 @@ func (b *acpBridge) reportAgent(state, msg string) {
 		argv = b.resumeArgv()
 	}
 	var allow func() bool
-	if state == "working" {
+	switch state {
+	case "working":
 		allow = func() bool {
 			b.stateMu.Lock()
 			ok := b.working && b.activePerm == nil
+			b.stateMu.Unlock()
+			return ok
+		}
+	case "idle":
+		allow = func() bool {
+			b.stateMu.Lock()
+			ok := !b.working && b.activePerm == nil
 			b.stateMu.Unlock()
 			return ok
 		}

@@ -97,8 +97,18 @@ func hasWorkingSpinnerTitle(title string) bool {
 // a static completed-turn summary such as "✻ Worked for 12s", or an active
 // interactive approval/question dialog whose footer says "Esc to cancel").
 func screenLooksActivelyWorking(screen string) bool {
+	lines := bottomNonEmptyLines(screen, 12)
+	if len(lines) == 0 {
+		return false
+	}
+	// Footerless bridges (ACP / Pi RPC) print assistant Markdown directly above
+	// a bare prompt ("❯"). When the bottom non-empty line is already a bare
+	// prompt, still honor unmistakable interrupt/spinner lines above it, but do
+	// not mistake ordinary Markdown bullets ("*", "•", "·") with "(12s)" or
+	// "running..." for live TUI working banners.
+	barePromptBottom := lines[0] == "❯" || lines[0] == "›" || lines[0] == ">"
 	matched := false
-	for _, l := range bottomNonEmptyLines(screen, 12) {
+	for i, l := range lines {
 		if activeInterruptRe.MatchString(l) || brailleSpinnerRe.MatchString(l) {
 			matched = true
 			break
@@ -112,6 +122,9 @@ func screenLooksActivelyWorking(screen string) bool {
 			}
 			matched = true
 			break
+		}
+		if barePromptBottom && i > 0 {
+			continue
 		}
 		if strings.HasPrefix(l, "•") || strings.HasPrefix(l, "·") || strings.HasPrefix(l, "*") {
 			if _, meta := splitCounters(l); meta != "" {
