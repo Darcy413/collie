@@ -591,6 +591,7 @@ func (s *Server) superPeersSend(w http.ResponseWriter, r *http.Request) {
 	}
 	var rawReq struct {
 		TopicID       string       `json:"topic_id,omitempty"`
+		Topic         string       `json:"topic,omitempty"`
 		Kind          string       `json:"kind,omitempty"`
 		Subject       string       `json:"subject,omitempty"`
 		Body          string       `json:"body"`
@@ -605,6 +606,7 @@ func (s *Server) superPeersSend(w http.ResponseWriter, r *http.Request) {
 	confirmed, tok := resolveConfirmToken(rawReq.Confirm, rawReq.ApprovalToken)
 	req := PeerSendRequest{
 		TopicID:       rawReq.TopicID,
+		Topic:         rawReq.Topic,
 		Kind:          rawReq.Kind,
 		Subject:       rawReq.Subject,
 		Body:          rawReq.Body,

@@ -1489,15 +1489,17 @@ func replyMentionsWorkerName(text, name string) bool {
 
 // backfillMentionedBareWorkersLocked closes attribution gaps when the router
 // spawns a recent worker without --topic/--origin (or hits the multi-topic
-// ambiguity guard) and then explicitly names that worker in a same-turn reply.
+// ambiguity guard) and then explicitly names that worker in a same-turn reply,
+// or replies directly to/mentioning a recently-reported done (non-gone) worker.
 // Existing Topic/OriginEntry values are never overwritten and conflicting
 // topics are never bridged.
-func (sp *Super) backfillMentionedBareWorkersLocked(thread, text, replyTopic, replyOrigin string, now time.Time) bool {
-	if sp == nil || sp.st == nil || text == "" {
+func (sp *Super) backfillMentionedBareWorkersLocked(thread, text, replyTopic, replyOrigin, reWorker string, now time.Time) bool {
+	if sp == nil || sp.st == nil || (text == "" && strings.TrimSpace(reWorker) == "") {
 		return false
 	}
 	replyTopic = cleanTopic(replyTopic)
 	replyOrigin = strings.TrimSpace(replyOrigin)
+	reWorker = strings.TrimSpace(reWorker)
 	if replyTopic == "" && replyOrigin == "" {
 		return false
 	}
@@ -1510,16 +1512,12 @@ func (sp *Super) backfillMentionedBareWorkersLocked(thread, text, replyTopic, re
 		if w == nil || w.Name == "" || normalizeThreadID(w.Thread) != wantThread {
 			continue
 		}
+		if w.Status == "gone" {
+			continue
+		}
 		curTopic := cleanTopic(w.Topic)
 		curOrigin := strings.TrimSpace(w.OriginEntry)
 		if curTopic != "" && curOrigin != "" {
-			continue
-		}
-		if w.CreatedAt.IsZero() {
-			continue
-		}
-		age := now.Sub(w.CreatedAt)
-		if age < -5*time.Second || age > replyBackfillWorkerMaxAge {
 			continue
 		}
 		if curTopic != "" && replyTopicKey != "" && normalizeTopicKey(curTopic) != replyTopicKey {
@@ -1532,8 +1530,27 @@ func (sp *Super) backfillMentionedBareWorkersLocked(thread, text, replyTopic, re
 				}
 			}
 		}
-		if !replyMentionsWorkerName(text, w.Name) {
-			continue
+		isReWorker := reWorker != "" && w.Name == reWorker
+		if !isReWorker {
+			recent := false
+			if !w.CreatedAt.IsZero() {
+				age := now.Sub(w.CreatedAt)
+				if age >= -5*time.Second && age <= replyBackfillWorkerMaxAge {
+					recent = true
+				}
+			}
+			if !recent && w.Status == "done" && !w.ReportAt.IsZero() {
+				reportAge := now.Sub(w.ReportAt)
+				if reportAge >= -5*time.Second && reportAge <= replyBackfillWorkerMaxAge {
+					recent = true
+				}
+			}
+			if !recent {
+				continue
+			}
+			if !replyMentionsWorkerName(text, w.Name) {
+				continue
+			}
 		}
 		wChanged := false
 		if curTopic == "" && replyTopic != "" {
@@ -2125,7 +2142,17 @@ func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker 
 	}
 	backfilledWorkerTopic := false
 	if peerRef == "" && normalizeThreadID(thread) == mainThread && (effectiveTopic != "" || backbindID != "") {
-		backfilledWorkerTopic = sp.backfillMentionedBareWorkersLocked(thread, text, effectiveTopic, backbindID, sp.now())
+		reWorker := ""
+		if re != nil && strings.TrimSpace(re.Worker) != "" {
+			reWorker = strings.TrimSpace(re.Worker)
+		} else if explicitReTrig != nil && explicitReTrig.Source == "worker" {
+			if w := sp.workerForTriggerLocked(explicitReTrig); w != nil {
+				reWorker = w.Name
+			}
+		} else if resolvedWorker != "" {
+			reWorker = resolvedWorker
+		}
+		backfilledWorkerTopic = sp.backfillMentionedBareWorkersLocked(thread, text, effectiveTopic, backbindID, reWorker, sp.now())
 	}
 	effectiveWorkerLabel := sp.effectiveEntryWorkerLabelLocked(e)
 	if effectiveWorkerLabel == "" && resolvedWorker != "" {

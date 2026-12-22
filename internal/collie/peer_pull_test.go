@@ -1181,3 +1181,98 @@ func TestPeerPullAcceptRateLimitAndPendingCap(t *testing.T) {
 		t.Fatalf("expected AcceptPair rate limit (429) after burst")
 	}
 }
+
+func TestPeerSendTopicStampsMainChatReceipt(t *testing.T) {
+	t.Parallel()
+
+	// 1) CLI parser compatibility: --topic sets both topic_id and topic; omitting sets neither.
+	_, bodyWithTopic, err := parsePeerSend([]string{"collie-5", "--topic", "BP-产线升级评估", "核对升级方案"}, strings.NewReader(""), true)
+	if err != nil {
+		t.Fatalf("parsePeerSend with --topic: %v", err)
+	}
+	if bodyWithTopic["topic_id"] != "BP-产线升级评估" || bodyWithTopic["topic"] != "BP-产线升级评估" {
+		t.Fatalf("unexpected payload with --topic: %+v", bodyWithTopic)
+	}
+	_, bodyNoTopic, err := parsePeerSend([]string{"collie-5", "普通协查"}, strings.NewReader(""), true)
+	if err != nil {
+		t.Fatalf("parsePeerSend without --topic: %v", err)
+	}
+	if _, ok := bodyNoTopic["topic"]; ok {
+		t.Fatalf("omitting --topic must not set topic: %+v", bodyNoTopic)
+	}
+	if _, ok := bodyNoTopic["topic_id"]; ok {
+		t.Fatalf("omitting --topic must not set topic_id: %+v", bodyNoTopic)
+	}
+
+	// 2) Server receipts on both queued (pull_server A->B) and direct push (B->A) paths.
+	hubA, hubB, peerBOnA, peerAOnB := setupPullPair(t, true)
+	hubB.sup.peers.Start(context.Background())
+	waitPeerPullCond(t, 4*time.Second, "B activated for direct push", func() bool {
+		p, _ := hubB.sup.peers.GetPeer(peerAOnB.ID)
+		return p != nil && p.Status == "active"
+	})
+	latestReceiptTopic := func(h *testPeerHub, msgID string) string {
+		t.Helper()
+		var entryID string
+		if err := h.sup.db.QueryRow(`SELECT entry_id FROM peer_messages WHERE msg_id=?`, msgID).Scan(&entryID); err != nil {
+			t.Fatalf("query entry_id for %s: %v", msgID, err)
+		}
+		h.sup.mu.Lock()
+		defer h.sup.mu.Unlock()
+		e := h.sup.findEntryLocked(entryID)
+		if e == nil {
+			t.Fatalf("missing main chat receipt entry %s for %s", entryID, msgID)
+		}
+		return e.Topic
+	}
+
+	// Queued path with Topic
+	resAWith, code, err := hubA.sup.peers.SendToPeer(context.Background(), peerBOnA.ID, PeerSendRequest{
+		TopicID:       "bp-upgrade",
+		Topic:         "BP-产线升级评估",
+		Kind:          "ask",
+		Subject:       "请协助确认升级口径",
+		Body:          "帮忙确认一下升级窗口",
+		Confirm:       true,
+		ApprovalToken: hubA.approveSend(),
+	}, hubA.token)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("SendToPeer A->B with topic: code=%d err=%v", code, err)
+	}
+	if got := latestReceiptTopic(hubA, resAWith.MsgID); got != "BP-产线升级评估" {
+		t.Fatalf("A->B receipt topic = %q, want BP-产线升级评估", got)
+	}
+
+	// Queued path without Topic (backward compatible)
+	resANo, code, err := hubA.sup.peers.SendToPeer(context.Background(), peerBOnA.ID, PeerSendRequest{
+		TopicID:       "plain-ask",
+		Kind:          "ask",
+		Subject:       "无话题协查",
+		Body:          "默认无话题",
+		Confirm:       true,
+		ApprovalToken: hubA.approveSend(),
+	}, hubA.token)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("SendToPeer A->B without topic: code=%d err=%v", code, err)
+	}
+	if got := latestReceiptTopic(hubA, resANo.MsgID); got != "" {
+		t.Fatalf("A->B receipt topic without Topic = %q, want empty", got)
+	}
+
+	// Direct push path with Topic
+	resBWith, code, err := hubB.sup.peers.SendToPeer(context.Background(), peerAOnB.ID, PeerSendRequest{
+		TopicID:       "bp-upgrade",
+		Topic:         "BP-产线升级评估",
+		Kind:          "reply",
+		Subject:       "已确认升级窗口",
+		Body:          "今晚 22:00 可以切",
+		Confirm:       true,
+		ApprovalToken: hubB.approveSend(),
+	}, hubB.token)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("SendToPeer B->A with topic: code=%d err=%v", code, err)
+	}
+	if got := latestReceiptTopic(hubB, resBWith.MsgID); got != "BP-产线升级评估" {
+		t.Fatalf("B->A receipt topic = %q, want BP-产线升级评估", got)
+	}
+}

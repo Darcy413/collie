@@ -329,3 +329,121 @@ func TestLayer2MidTurnDeliveryHeaderAndParsers(t *testing.T) {
 		}
 	}
 }
+
+func TestLayer2ReplyBackfillsDoneAndReReferencedBareWorkerBeforeStop(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	base := time.Date(2026, 12, 22, 16, 24, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return base }
+
+	sp.mu.Lock()
+	// Old bare worker that just finished and reported (16:24 incident shape).
+	wAudit := &Worker{
+		ID:        "w-audit-507",
+		Name:      "audit-507-14642",
+		Thread:    mainThread,
+		Status:    "done",
+		CreatedAt: base.Add(-2 * time.Hour),
+		ReportAt:  base.Add(-10 * time.Second),
+	}
+	// Old bare worker that reported recently (done), mentioned in a reply without --re pointing to it.
+	wDoneMention := &Worker{
+		ID:        "w-done-mention",
+		Name:      "audit-report-only",
+		Thread:    mainThread,
+		Status:    "done",
+		CreatedAt: base.Add(-2 * time.Hour),
+		ReportAt:  base.Add(-15 * time.Second),
+	}
+	// Gone bare worker must never be backfilled.
+	wGone := &Worker{
+		ID:        "w-gone",
+		Name:      "gone-old-1",
+		Thread:    mainThread,
+		Status:    "gone",
+		CreatedAt: base.Add(-2 * time.Hour),
+		ReportAt:  base.Add(-5 * time.Second),
+	}
+	// Existing non-empty Topic must never be overwritten even when referenced via --re.
+	wTagged := &Worker{
+		ID:        "w-tagged",
+		Name:      "tagged-old-1",
+		Thread:    mainThread,
+		Status:    "done",
+		Topic:     "其他话题",
+		CreatedAt: base.Add(-2 * time.Hour),
+		ReportAt:  base.Add(-5 * time.Second),
+	}
+	sp.st.Workers[wAudit.Name] = wAudit
+	sp.st.Workers[wDoneMention.Name] = wDoneMention
+	sp.st.Workers[wGone.Name] = wGone
+	sp.st.Workers[wTagged.Name] = wTagged
+
+	eUser := &Entry{ID: "e82340", Role: "user", Thread: mainThread, Text: "评估产线升级", Topic: "BP-产线升级评估", At: base.Add(-30 * time.Second)}
+	eReport := &Entry{ID: "e82350", Role: "event", Tone: "done", Thread: mainThread, Ref: wAudit.Name, WorkerID: wAudit.ID, Text: "audit-507-14642 完成了一轮", At: base.Add(-10 * time.Second)}
+	eTaggedReport := &Entry{ID: "e82351", Role: "event", Tone: "done", Thread: mainThread, Ref: wTagged.Name, WorkerID: wTagged.ID, Text: "tagged-old-1 完成了一轮", At: base.Add(-5 * time.Second)}
+	sp.st.Entries = append(sp.st.Entries, eUser, eReport, eTaggedReport)
+	sp.st.Triggers = append(sp.st.Triggers,
+		&Trigger{ID: "t82355", Source: "worker", Thread: mainThread, From: wAudit.Name, Ref: wAudit.Name, Entry: eReport.ID, Text: eReport.Text, At: eReport.At, Status: "delivered"},
+		&Trigger{ID: "t82356", Source: "worker", Thread: mainThread, From: wTagged.Name, Ref: wTagged.Name, Entry: eTaggedReport.ID, Text: eTaggedReport.Text, At: eTaggedReport.At, Status: "delivered"},
+		&Trigger{ID: "t82357", Source: "chat", Thread: mainThread, From: "you", Ref: eUser.ID, Entry: eUser.ID, Topic: eUser.Topic, Text: eUser.Text, At: eUser.At, Status: "delivered"},
+	)
+	sp.mu.Unlock()
+
+	// 1a) Reply with --re pointing to worker trigger t82355 and explicit --topic.
+	if _, _, _, err := sp.postReplyWithGroundingAndSupersedes(
+		mainThread,
+		"已收悉 `audit-507-14642` 的评估结论，旧的 gone-old-1 不再处理。",
+		"t82355", "", nil, false, nil, SourceMeta{}, false, "BP-产线升级评估", nil, nil, approvalScope{},
+	); err != nil {
+		t.Fatalf("postReply t82355: %v", err)
+	}
+
+	// 1b) Reply with --re pointing to chat trigger t82357, mentioning recently reported done worker audit-report-only.
+	if _, _, _, err := sp.postReplyWithGroundingAndSupersedes(
+		mainThread,
+		"同时收下 `audit-report-only` 的核对结果。",
+		"t82357", "", nil, false, nil, SourceMeta{}, false, "BP-产线升级评估", nil, nil, approvalScope{},
+	); err != nil {
+		t.Fatalf("postReply t82357: %v", err)
+	}
+
+	// 1c) Reply with --re pointing to already-tagged worker trigger t82356 must NOT overwrite its topic.
+	if _, _, _, err := sp.postReplyWithGroundingAndSupersedes(
+		mainThread,
+		"收到 `tagged-old-1` 汇报。",
+		"t82356", "", nil, false, nil, SourceMeta{}, false, "BP-产线升级评估", nil, nil, approvalScope{},
+	); err != nil {
+		t.Fatalf("postReply t82356: %v", err)
+	}
+
+	sp.mu.Lock()
+	stopAudit := sp.addEntryLocked("event", mainThread, "audit-507-14642 已停止", "audit-507-14642", "info")
+	stopDone := sp.addEntryLocked("event", mainThread, "audit-report-only 已停止", "audit-report-only", "info")
+	stopGone := sp.addEntryLocked("event", mainThread, "gone-old-1 已停止", "gone-old-1", "info")
+	auditTopic := sp.st.Workers["audit-507-14642"].Topic
+	doneTopic := sp.st.Workers["audit-report-only"].Topic
+	goneTopic := sp.st.Workers["gone-old-1"].Topic
+	taggedTopic := sp.st.Workers["tagged-old-1"].Topic
+	sp.mu.Unlock()
+
+	if auditTopic != "BP-产线升级评估" {
+		t.Fatalf("audit-507-14642.Topic = %q, want BP-产线升级评估", auditTopic)
+	}
+	if stopAudit.Topic != "BP-产线升级评估" {
+		t.Fatalf("stop receipt for audit-507-14642 = %q, want BP-产线升级评估", stopAudit.Topic)
+	}
+	if doneTopic != "BP-产线升级评估" {
+		t.Fatalf("audit-report-only.Topic = %q, want BP-产线升级评估", doneTopic)
+	}
+	if stopDone.Topic != "BP-产线升级评估" {
+		t.Fatalf("stop receipt for audit-report-only = %q, want BP-产线升级评估", stopDone.Topic)
+	}
+	if goneTopic != "" || stopGone.Topic != "" {
+		t.Fatalf("gone worker must not be backfilled: worker=%q stop=%q", goneTopic, stopGone.Topic)
+	}
+	if taggedTopic != "其他话题" {
+		t.Fatalf("existing non-empty Topic was overwritten: got %q, want 其他话题", taggedTopic)
+	}
+}
