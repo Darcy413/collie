@@ -1484,6 +1484,36 @@
     };
     return err;
   }
+  const RAW_HUB_UNREACHABLE_RE = /(?:^\s*(?:暂时)?连不上\s*hub\b|^\s*连接\s*hub\s*超时|\bdial\s+tcp\b|connect:\s*connection\s+refused|\bECONNREFUSED\b)/i;
+  const GENERIC_PROXY_GATEWAY_ERR_RE = /^(?:50[234]\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout)$/i;
+  function isRawHubUnreachableMessage(msg) {
+    return RAW_HUB_UNREACHABLE_RE.test(String(msg || ""));
+  }
+  function hubReconnectingMessage() {
+    return tx("common.hubReconnecting", "暂时连不上 Hub，重连中…");
+  }
+  function isHubUnreachableResponse(res, data = null, raw = "", jsonOk = true) {
+    if (!res) return false;
+    if (data && data.code === "hub_unreachable") return true;
+    const errStr = String(data?.error || "").trim();
+    const rawStr = String(raw || "").trim();
+    if (isRawHubUnreachableMessage(errStr) || isRawHubUnreachableMessage(rawStr)) return true;
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      if (!jsonOk) return true;
+      const fromHub = !!res.headers?.get?.("X-Collie-Web");
+      if (!fromHub && (!errStr || GENERIC_PROXY_GATEWAY_ERR_RE.test(errStr))) return true;
+    }
+    return false;
+  }
+  function makeHubUnreachableError(status = 502, opts = {}) {
+    const err = new Error(opts?.networkMessage || hubReconnectingMessage());
+    err.status = status || 0;
+    err.transient = true;
+    err.hubUnreachable = true;
+    err.code = "hub_unreachable";
+    err.toastOpts = { key: "hub-offline", tag: "hub-offline" };
+    return err;
+  }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
     const tok = authBackup.get();
@@ -1582,6 +1612,9 @@
     }
     if (!isRemoteHub && (isLocalAuth401(res) || isLocalAuth403(res))) {
       clearSnapCache();
+    }
+    if (!isRemoteHub && res.ok) {
+      dismissHubOfflineToast();
     }
     return res;
   }
@@ -1776,6 +1809,10 @@
       }
       const e = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"), { cause: err });
       e.transient = true;
+      if (!r.hub) {
+        e.hubUnreachable = true;
+        e.toastOpts = { key: "hub-offline", tag: "hub-offline" };
+      }
       throw e;
     } finally {
       if (combinedAbort) combinedAbort();
@@ -1783,6 +1820,7 @@
     }
     if (!r.hub) noteBuild(res.headers?.get?.("X-Collie-Web"));
     if (res.status === 304 && etagKey) {
+      if (!r.hub) dismissHubOfflineToast();
       return API_NOT_MODIFIED;
     }
     let raw = "", data = {}, jsonOk = false;
@@ -1843,6 +1881,9 @@
       throw err;
     }
     if (!res.ok) {
+      if (!r.hub && isHubUnreachableResponse(res, data, raw, jsonOk)) {
+        throw makeHubUnreachableError(res.status, opts);
+      }
       const fallback = raw && !/^\s*</.test(raw) ? raw.trim().slice(0, 240) : "";
       const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
       err.status = res.status;
@@ -1853,6 +1894,7 @@
       if (data && typeof data === "object") err.data = data;
       throw err;
     }
+    if (!r.hub) dismissHubOfflineToast();
     if (!r.hub && String(path || "").split("?")[0] === "/api/session") {
       clearGatewayAuthReloadCooldown();
     }
@@ -3058,12 +3100,24 @@
       return false;
     });
   }
+  function dismissHubOfflineToast() {
+    return dismissToastsWhere((el) => el.dataset?.toastKey === "hub-offline" || el.dataset?.toastTag === "hub-offline");
+  }
   function toast(msg, kind = "", opts = null) {
-    const text = String(msg ?? "");
+    let text = String(msg ?? "");
     const host = $("#toasts");
     if (!host) return;
-    const key = opts?.key ? String(opts.key) : "";
+    let key = opts?.key ? String(opts.key) : "";
+    let tag = opts?.tag ? String(opts.tag) : "";
     const kindStr = String(kind || "");
+    if (isRawHubUnreachableMessage(text)) {
+      text = hubReconnectingMessage();
+      if (!key) key = "hub-offline";
+      if (!tag) tag = "hub-offline";
+    } else if (!key && (text === hubReconnectingMessage() || text === tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"))) {
+      key = "hub-offline";
+      if (!tag) tag = "hub-offline";
+    }
     if (key) {
       dismissToastsWhere((el) => el.dataset?.toastKey === key);
     } else if (text) {
@@ -3099,7 +3153,7 @@
     t.dataset.msg = text;
     t.dataset.toastKind = kindStr;
     if (key) t.dataset.toastKey = key;
-    if (opts?.tag) t.dataset.toastTag = String(opts.tag);
+    if (tag) t.dataset.toastTag = tag;
     if (opts?.paneId) t.dataset.paneId = String(opts.paneId);
     if (opts?.worker) t.dataset.worker = String(opts.worker);
     const ttl = kind === "attn" ? Math.min(10000, Math.max(5200, text.length * 140)) : 2600;

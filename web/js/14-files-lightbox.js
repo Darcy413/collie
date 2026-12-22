@@ -834,7 +834,26 @@
       if (amb) throw amb;
       return null;
     }
-    if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
+    if (!res.ok) {
+      let raw = "", e = {}, jsonOk = false;
+      if (typeof res.text === "function") {
+        try { raw = await res.text(); } catch {}
+        const parsed = parseJSONBody(res, raw);
+        e = parsed.data;
+        jsonOk = parsed.ok;
+      } else {
+        try { e = await res.json(); jsonOk = !!(e && typeof e === "object"); } catch {}
+      }
+      if (!r.hub && isHubUnreachableResponse(res, e, raw, jsonOk)) {
+        throw makeHubUnreachableError(res.status);
+      }
+      const err = new Error(e.error || tx("file.cantOpen", "打不开这个文件"));
+      err.status = res.status;
+      if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 408 || res.status === 429) {
+        err.transient = true;
+      }
+      throw err;
+    }
     const isThumb = res.headers.get("X-File-Thumb") === "1";
     const thumbMime = isThumb ? (res.headers.get("X-Thumb-Mime") || "") : "";
     const origW = +res.headers.get("X-Image-Width") || 0;
@@ -2142,11 +2161,116 @@
     if (!imgs && !others) return "";
     return `<div class="ip-media">${imgs ? `<span class="thumbs">${imgs}</span>` : ""}${others}</div>`;
   }
+  var THUMB_RETRY_DELAYS = [500, 1200, 2500];
+  var thumbRetryState = null;
+  function clearThumbRetry(p) {
+    if (!p || !thumbRetryState) return;
+    const st = thumbRetryState.get(p);
+    if (!st) return;
+    if (st.timer) clearTimeout(st.timer);
+    thumbRetryState.delete(p);
+  }
+  function isTransientThumbError(err) {
+    if (!err || typeof err !== "object") return false;
+    if (err.gatewayAuth || err.authRevoked) return false;
+    if (err.hubUnreachable || err.transient) return true;
+    const st = Number(err.status) || 0;
+    if (st === 502 || st === 503 || st === 504 || st === 408 || st === 429) return true;
+    if (!st && (err.name === "TypeError" || err instanceof TypeError)) return true;
+    if (isRawHubUnreachableMessage(err.message)) return true;
+    return false;
+  }
+  function findThumbImgsByPath(p) {
+    if (!p || typeof document === "undefined" || typeof document.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const btn of document.querySelectorAll(".thumb[data-img]")) {
+      if (btn.dataset?.img !== p) continue;
+      const el = btn.querySelector?.("img") || (btn.children ? [...btn.children].find((c) => c?.tagName === "IMG") : null);
+      if (el) out.push(el);
+    }
+    return out;
+  }
+  function scheduleThumbRetry(p, fallbackImg = null) {
+    if (!p) return false;
+    if (!thumbRetryState) thumbRetryState = new Map();
+    let st = thumbRetryState.get(p);
+    if (!st) {
+      st = { attempts: 0, timer: 0, waitingOnline: false };
+      thumbRetryState.set(p, st);
+    }
+    if (st.timer) return true;
+    if (st.attempts >= THUMB_RETRY_DELAYS.length) {
+      st.waitingOnline = true;
+      return false;
+    }
+    const delay = THUMB_RETRY_DELAYS[st.attempts++];
+    st.waitingOnline = false;
+    st.timer = setTimeout(() => {
+      st.timer = 0;
+      if (cachePreAuth || (typeof isLoginVisible === "function" && isLoginVisible())) {
+        st.waitingOnline = true;
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        st.waitingOnline = true;
+        return;
+      }
+      if (thumbs.get(p)) {
+        clearThumbRetry(p);
+        return;
+      }
+      const imgs = findThumbImgsByPath(p);
+      const target = imgs[0] || (fallbackImg && fallbackImg.isConnected !== false ? fallbackImg : null);
+      if (!target) {
+        clearThumbRetry(p);
+        return;
+      }
+      for (const el of imgs) {
+        el.parentElement?.classList?.remove("broken");
+        if (el.dataset) el.dataset.asked = "1";
+      }
+      loadThumb(target);
+    }, delay);
+    return true;
+  }
+  function retryBrokenThumbs(reason = "") {
+    void reason;
+    if (cachePreAuth || (typeof isLoginVisible === "function" && isLoginVisible())) return 0;
+    if (typeof document !== "undefined" && document.hidden) return 0;
+    if (!thumbRetryState || !thumbRetryState.size) return 0;
+    let retried = 0;
+    for (const [p, st] of [...thumbRetryState.entries()]) {
+      if (thumbs.get(p)) {
+        clearThumbRetry(p);
+        continue;
+      }
+      if (thumbs.has(p)) continue;
+      if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+      st.attempts = 0;
+      st.waitingOnline = false;
+      const imgs = findThumbImgsByPath(p);
+      if (!imgs.length) {
+        thumbRetryState.delete(p);
+        continue;
+      }
+      retried++;
+      for (const el of imgs) {
+        const btn = el.parentElement;
+        btn?.classList?.remove("broken");
+        if (el.dataset) delete el.dataset.asked;
+        const target = btn?.classList?.contains("thumb") ? btn : el;
+        observedThumbImgs.delete(target);
+        observeThumbImg(el);
+      }
+    }
+    return retried;
+  }
   async function loadThumb(img) {
     if (cachePreAuth) return;
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
     if (thumbs.get(p)) {
+      clearThumbRetry(p);
       touchThumbLRU(p);
       withCollieStreamScrollAnchor(img, () => {
         applyThumbSrc(img, thumbs.get(p), p);
@@ -2167,6 +2291,7 @@
       }
       thumbs.delete(p);
       thumbs.set(p, u);
+      clearThumbRetry(p);
       clearFileGalleryImgFailed(p);
       thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path, isThumb: !!f.isThumb, origW: f.origW || 0, origH: f.origH || 0 });
       invalidateMdCacheForImage(p);
@@ -2182,8 +2307,13 @@
         if (needsGalRelayout) relayoutJustifiedGalleriesForImage(p);
       });
       evictThumbsLRU();
-    } catch {
+    } catch (err) {
       thumbs.delete(p);
+      const transient = isTransientThumbError(err);
+      if (transient && scheduleThumbRetry(p, img)) {
+        return;
+      }
+      if (!transient) clearThumbRetry(p);
       const affected = new Set();
       if (img.parentElement) affected.add(img.parentElement);
       if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
@@ -2195,7 +2325,7 @@
         for (const btn of affected) {
           const innerImg = btn.querySelector?.("img");
           innerImg?.classList?.remove("is-img-loading");
-          if (btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
+          if (!transient && btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
           else btn.classList?.add("broken");
         }
       });
@@ -4688,6 +4818,7 @@
       return;
     }
     const blobUrl = URL.createObjectURL(new Blob([f.blob], { type: imgMime(item.path) }));
+    clearThumbRetry(item.path);
     clearFileGalleryImgFailed(item.path);
     // Keep downscaled chat thumbnails compact in `thumbs`; hold the full-res
     // lightbox blob in `lbTempUrl` so closing the lightbox releases memory.

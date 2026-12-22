@@ -152,6 +152,10 @@
   inline-size: 100%;
   block-size: auto;
 }
+.mine-media.is-single .thumb.broken img,
+.mine-media.is-single .thumb img:not([src]) {
+  display: none;
+}
 .mine-media.is-single .thumb:not([style*="--thumb-ar"]):has(img:not([src])):not(.broken) img,
 .mine-media.is-single .thumb:not([style*="--thumb-ar"]):has(img.is-img-loading:not([width])):not(.broken) img {
   position: absolute;

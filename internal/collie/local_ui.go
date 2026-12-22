@@ -51,17 +51,196 @@ type localUIProxy struct {
 
 var errLocalUINodeUnauthorized = errors.New("node identity rejected by hub")
 
+// localUIRetryDelays absorbs the brief (~0.5–2s) connection-refused window
+// during a seamless Hub restart without hanging when the Hub is genuinely down.
+var localUIRetryDelays = []time.Duration{
+	100 * time.Millisecond,
+	200 * time.Millisecond,
+	400 * time.Millisecond,
+	600 * time.Millisecond,
+	900 * time.Millisecond,
+}
+
+func isLocalUIConnRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
+}
+
+func isLocalUITransientDrop(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
+func localUISleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func localUIRetryBudget(delays []time.Duration) time.Duration {
+	var total time.Duration
+	for _, d := range delays {
+		if d > 0 {
+			total += d
+		}
+	}
+	return total
+}
+
+func localUIHubErrorMessage(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "连接 Hub 超时，正在等待恢复…"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "连接 Hub 超时，正在等待恢复…"
+	}
+	return "暂时连不上 Hub，正在等待恢复…"
+}
+
+type localUIRetryTransport struct {
+	base   http.RoundTripper
+	delays []time.Duration
+	sleep  func(context.Context, time.Duration) error
+}
+
+func newLocalUIRetryTransport(delays []time.Duration) *localUIRetryTransport {
+	if len(delays) == 0 {
+		delays = localUIRetryDelays
+	}
+	rt := &localUIRetryTransport{
+		delays: append([]time.Duration(nil), delays...),
+		sleep:  localUISleepContext,
+	}
+	tr := getHubDirectTransport().Clone()
+	tr.Proxy = nil
+	baseDial := tr.DialContext
+	if baseDial == nil {
+		baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		start := time.Now()
+		budget := localUIRetryBudget(rt.delays)
+		for i := 0; ; i++ {
+			conn, err := baseDial(ctx, network, addr)
+			if err == nil || !isLocalUIConnRefused(err) || ctx.Err() != nil || i >= len(rt.delays) {
+				return conn, err
+			}
+			wait := rt.delays[i]
+			if rem := budget - time.Since(start); rem <= 0 {
+				return nil, err
+			} else if wait > rem {
+				wait = rem
+			}
+			sleepFn := rt.sleep
+			if sleepFn == nil {
+				sleepFn = localUISleepContext
+			}
+			if sErr := sleepFn(ctx, wait); sErr != nil {
+				return nil, sErr
+			}
+		}
+	}
+	rt.base = tr
+	return rt
+}
+
+func isLocalUIRetryableRequest(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return false
+	}
+	return req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0 || req.GetBody != nil
+}
+
+func (rt *localUIRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := rt.base
+	if base == nil {
+		base = getHubDirectTransport()
+	}
+	if !isLocalUIRetryableRequest(req) || len(rt.delays) == 0 {
+		return base.RoundTrip(req)
+	}
+	start := time.Now()
+	budget := localUIRetryBudget(rt.delays)
+	sleepFn := rt.sleep
+	if sleepFn == nil {
+		sleepFn = localUISleepContext
+	}
+	cur := req
+	for i := 0; ; i++ {
+		resp, err := base.RoundTrip(cur)
+		if err == nil || req.Context().Err() != nil {
+			return resp, err
+		}
+		retryDrop := isLocalUITransientDrop(err)
+		retryRefused := isLocalUIConnRefused(err) && time.Since(start) < budget
+		if (!retryDrop && !retryRefused) || i >= len(rt.delays) {
+			return nil, err
+		}
+		wait := rt.delays[i]
+		if retryDrop && i == 0 {
+			// A stale keep-alive socket drops immediately when the old Hub exits;
+			// redial promptly so DialContext can absorb the restart window.
+			wait = min(wait, 50*time.Millisecond)
+		}
+		if rem := budget - time.Since(start); rem <= 0 {
+			return nil, err
+		} else if wait > rem {
+			wait = rem
+		}
+		if sErr := sleepFn(req.Context(), wait); sErr != nil {
+			return nil, sErr
+		}
+		next := req.Clone(req.Context())
+		if req.GetBody != nil {
+			body, bErr := req.GetBody()
+			if bErr != nil {
+				return nil, err
+			}
+			next.Body = body
+		} else {
+			next.Body = nil
+		}
+		cur = next
+	}
+}
+
 func newLocalUIProxy(hub, machineTok, uiToken string, target *url.URL) *localUIProxy {
+	transport := newLocalUIRetryTransport(localUIRetryDelays)
 	p := &localUIProxy{
 		hub:        strings.TrimRight(hub, "/"),
 		machineTok: machineTok,
 		uiToken:    uiToken,
 		// Dial the hub directly, like pairNode: a sandbox http_proxy usually
 		// cannot reach a private-network hub and answers 502.
-		client: newHubHTTPClient(15 * time.Second),
+		client: &http.Client{
+			Timeout:   15 * time.Second,
+			Transport: transport,
+		},
 	}
 	p.proxy = &httputil.ReverseProxy{
-		Transport: getHubDirectTransport(),
+		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Header.Del("X-Forwarded-For")
@@ -71,9 +250,13 @@ func newLocalUIProxy(hub, machineTok, uiToken string, target *url.URL) *localUIP
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			msg := "连不上 hub（" + p.hub + "）：" + err.Error()
+			log.Printf("本机界面：连不上 hub（%s）：%v", p.hub, err)
+			msg := localUIHubErrorMessage(err)
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				writeJSON(w, http.StatusBadGateway, map[string]any{"error": msg})
+				writeJSON(w, http.StatusBadGateway, map[string]any{
+					"error": msg,
+					"code":  "hub_unreachable",
+				})
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -150,7 +333,11 @@ func (p *localUIProxy) handleLocalRestore(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		log.Printf("本机界面：恢复会话失败（%s）：%v", p.hub, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": localUIHubErrorMessage(err),
+			"code":  "hub_unreachable",
+		})
 		return
 	}
 	if tok == "" {

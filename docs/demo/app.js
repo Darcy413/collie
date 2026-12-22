@@ -1487,6 +1487,36 @@
     };
     return err;
   }
+  const RAW_HUB_UNREACHABLE_RE = /(?:^\s*(?:暂时)?连不上\s*hub\b|^\s*连接\s*hub\s*超时|\bdial\s+tcp\b|connect:\s*connection\s+refused|\bECONNREFUSED\b)/i;
+  const GENERIC_PROXY_GATEWAY_ERR_RE = /^(?:50[234]\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout)$/i;
+  function isRawHubUnreachableMessage(msg) {
+    return RAW_HUB_UNREACHABLE_RE.test(String(msg || ""));
+  }
+  function hubReconnectingMessage() {
+    return tx("common.hubReconnecting", "暂时连不上 Hub，重连中…");
+  }
+  function isHubUnreachableResponse(res, data = null, raw = "", jsonOk = true) {
+    if (!res) return false;
+    if (data && data.code === "hub_unreachable") return true;
+    const errStr = String(data?.error || "").trim();
+    const rawStr = String(raw || "").trim();
+    if (isRawHubUnreachableMessage(errStr) || isRawHubUnreachableMessage(rawStr)) return true;
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      if (!jsonOk) return true;
+      const fromHub = !!res.headers?.get?.("X-Collie-Web");
+      if (!fromHub && (!errStr || GENERIC_PROXY_GATEWAY_ERR_RE.test(errStr))) return true;
+    }
+    return false;
+  }
+  function makeHubUnreachableError(status = 502, opts = {}) {
+    const err = new Error(opts?.networkMessage || hubReconnectingMessage());
+    err.status = status || 0;
+    err.transient = true;
+    err.hubUnreachable = true;
+    err.code = "hub_unreachable";
+    err.toastOpts = { key: "hub-offline", tag: "hub-offline" };
+    return err;
+  }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
     const tok = authBackup.get();
@@ -1585,6 +1615,9 @@
     }
     if (!isRemoteHub && (isLocalAuth401(res) || isLocalAuth403(res))) {
       clearSnapCache();
+    }
+    if (!isRemoteHub && res.ok) {
+      dismissHubOfflineToast();
     }
     return res;
   }
@@ -1779,6 +1812,10 @@
       }
       const e = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"), { cause: err });
       e.transient = true;
+      if (!r.hub) {
+        e.hubUnreachable = true;
+        e.toastOpts = { key: "hub-offline", tag: "hub-offline" };
+      }
       throw e;
     } finally {
       if (combinedAbort) combinedAbort();
@@ -1786,6 +1823,7 @@
     }
     if (!r.hub) noteBuild(res.headers?.get?.("X-Collie-Web"));
     if (res.status === 304 && etagKey) {
+      if (!r.hub) dismissHubOfflineToast();
       return API_NOT_MODIFIED;
     }
     let raw = "", data = {}, jsonOk = false;
@@ -1846,6 +1884,9 @@
       throw err;
     }
     if (!res.ok) {
+      if (!r.hub && isHubUnreachableResponse(res, data, raw, jsonOk)) {
+        throw makeHubUnreachableError(res.status, opts);
+      }
       const fallback = raw && !/^\s*</.test(raw) ? raw.trim().slice(0, 240) : "";
       const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
       err.status = res.status;
@@ -1856,6 +1897,7 @@
       if (data && typeof data === "object") err.data = data;
       throw err;
     }
+    if (!r.hub) dismissHubOfflineToast();
     if (!r.hub && String(path || "").split("?")[0] === "/api/session") {
       clearGatewayAuthReloadCooldown();
     }
@@ -3061,12 +3103,24 @@
       return false;
     });
   }
+  function dismissHubOfflineToast() {
+    return dismissToastsWhere((el) => el.dataset?.toastKey === "hub-offline" || el.dataset?.toastTag === "hub-offline");
+  }
   function toast(msg, kind = "", opts = null) {
-    const text = String(msg ?? "");
+    let text = String(msg ?? "");
     const host = $("#toasts");
     if (!host) return;
-    const key = opts?.key ? String(opts.key) : "";
+    let key = opts?.key ? String(opts.key) : "";
+    let tag = opts?.tag ? String(opts.tag) : "";
     const kindStr = String(kind || "");
+    if (isRawHubUnreachableMessage(text)) {
+      text = hubReconnectingMessage();
+      if (!key) key = "hub-offline";
+      if (!tag) tag = "hub-offline";
+    } else if (!key && (text === hubReconnectingMessage() || text === tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"))) {
+      key = "hub-offline";
+      if (!tag) tag = "hub-offline";
+    }
     if (key) {
       dismissToastsWhere((el) => el.dataset?.toastKey === key);
     } else if (text) {
@@ -3102,7 +3156,7 @@
     t.dataset.msg = text;
     t.dataset.toastKind = kindStr;
     if (key) t.dataset.toastKey = key;
-    if (opts?.tag) t.dataset.toastTag = String(opts.tag);
+    if (tag) t.dataset.toastTag = tag;
     if (opts?.paneId) t.dataset.paneId = String(opts.paneId);
     if (opts?.worker) t.dataset.worker = String(opts.worker);
     const ttl = kind === "attn" ? Math.min(10000, Math.max(5200, text.length * 140)) : 2600;
@@ -4709,6 +4763,10 @@
     const next = !!offline;
     if (sseStreamOffline === next) return;
     sseStreamOffline = next;
+    if (!next) {
+      dismissHubOfflineToast();
+      if (typeof retryBrokenThumbs === "function") retryBrokenThumbs("sse-online");
+    }
     if (booted && !cachePreAuth) {
       try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
       try { if (activeThreadRoot) syncThreadDrawer(); } catch {}
@@ -4717,6 +4775,7 @@
   }
   function setConnDotState(online) {
     const isOn = !!online;
+    if (isOn) dismissHubOfflineToast();
     for (const el of [$("#conn"), $("#rail-conn")]) {
       if (!el?.classList) continue;
       if (el.classList.contains("on") !== isOn) el.classList.toggle("on", isOn);
@@ -4763,6 +4822,7 @@
     armResumeAnchor();
     connect({ force });
     reconnectActiveAuxStreams(true);
+    if (reason === "online" && typeof retryBrokenThumbs === "function") retryBrokenThumbs("online");
     if (reason === "pageshow" && hubs.length) loadHubs();
     silentRevalidateOnResume(reason);
   }
@@ -5267,6 +5327,7 @@
       liveEvOfflineTimer = 0;
       setConnDotState(true);
       setSseStreamOffline(false);
+      if (typeof retryBrokenThumbs === "function") retryBrokenThumbs("sse-open");
       if (!window.__collieDemo) {
         const activeUpd = typeof hubUpdatePhase === "function" && (hubUpdatePhase() === "queued" || hubUpdatePhase() === "restarting");
         void checkUpdates(wasReconnect || activeUpd ? undefined : { minAgeMs: 5000 });
@@ -5374,6 +5435,9 @@
     reconnectActiveAuxStreams(needReconnect);
     if (needRevalidate) {
       silentRevalidateOnResume("visible");
+    }
+    if (!isHubDisconnected() && typeof retryBrokenThumbs === "function") {
+      retryBrokenThumbs("visible");
     }
     if (hiddenMs >= 12000) {
       loadExternal({ minIntervalMs: 12000 });
@@ -46940,7 +47004,26 @@
       if (amb) throw amb;
       return null;
     }
-    if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
+    if (!res.ok) {
+      let raw = "", e = {}, jsonOk = false;
+      if (typeof res.text === "function") {
+        try { raw = await res.text(); } catch {}
+        const parsed = parseJSONBody(res, raw);
+        e = parsed.data;
+        jsonOk = parsed.ok;
+      } else {
+        try { e = await res.json(); jsonOk = !!(e && typeof e === "object"); } catch {}
+      }
+      if (!r.hub && isHubUnreachableResponse(res, e, raw, jsonOk)) {
+        throw makeHubUnreachableError(res.status);
+      }
+      const err = new Error(e.error || tx("file.cantOpen", "打不开这个文件"));
+      err.status = res.status;
+      if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 408 || res.status === 429) {
+        err.transient = true;
+      }
+      throw err;
+    }
     const isThumb = res.headers.get("X-File-Thumb") === "1";
     const thumbMime = isThumb ? (res.headers.get("X-Thumb-Mime") || "") : "";
     const origW = +res.headers.get("X-Image-Width") || 0;
@@ -48248,11 +48331,116 @@
     if (!imgs && !others) return "";
     return `<div class="ip-media">${imgs ? `<span class="thumbs">${imgs}</span>` : ""}${others}</div>`;
   }
+  var THUMB_RETRY_DELAYS = [500, 1200, 2500];
+  var thumbRetryState = null;
+  function clearThumbRetry(p) {
+    if (!p || !thumbRetryState) return;
+    const st = thumbRetryState.get(p);
+    if (!st) return;
+    if (st.timer) clearTimeout(st.timer);
+    thumbRetryState.delete(p);
+  }
+  function isTransientThumbError(err) {
+    if (!err || typeof err !== "object") return false;
+    if (err.gatewayAuth || err.authRevoked) return false;
+    if (err.hubUnreachable || err.transient) return true;
+    const st = Number(err.status) || 0;
+    if (st === 502 || st === 503 || st === 504 || st === 408 || st === 429) return true;
+    if (!st && (err.name === "TypeError" || err instanceof TypeError)) return true;
+    if (isRawHubUnreachableMessage(err.message)) return true;
+    return false;
+  }
+  function findThumbImgsByPath(p) {
+    if (!p || typeof document === "undefined" || typeof document.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const btn of document.querySelectorAll(".thumb[data-img]")) {
+      if (btn.dataset?.img !== p) continue;
+      const el = btn.querySelector?.("img") || (btn.children ? [...btn.children].find((c) => c?.tagName === "IMG") : null);
+      if (el) out.push(el);
+    }
+    return out;
+  }
+  function scheduleThumbRetry(p, fallbackImg = null) {
+    if (!p) return false;
+    if (!thumbRetryState) thumbRetryState = new Map();
+    let st = thumbRetryState.get(p);
+    if (!st) {
+      st = { attempts: 0, timer: 0, waitingOnline: false };
+      thumbRetryState.set(p, st);
+    }
+    if (st.timer) return true;
+    if (st.attempts >= THUMB_RETRY_DELAYS.length) {
+      st.waitingOnline = true;
+      return false;
+    }
+    const delay = THUMB_RETRY_DELAYS[st.attempts++];
+    st.waitingOnline = false;
+    st.timer = setTimeout(() => {
+      st.timer = 0;
+      if (cachePreAuth || (typeof isLoginVisible === "function" && isLoginVisible())) {
+        st.waitingOnline = true;
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        st.waitingOnline = true;
+        return;
+      }
+      if (thumbs.get(p)) {
+        clearThumbRetry(p);
+        return;
+      }
+      const imgs = findThumbImgsByPath(p);
+      const target = imgs[0] || (fallbackImg && fallbackImg.isConnected !== false ? fallbackImg : null);
+      if (!target) {
+        clearThumbRetry(p);
+        return;
+      }
+      for (const el of imgs) {
+        el.parentElement?.classList?.remove("broken");
+        if (el.dataset) el.dataset.asked = "1";
+      }
+      loadThumb(target);
+    }, delay);
+    return true;
+  }
+  function retryBrokenThumbs(reason = "") {
+    void reason;
+    if (cachePreAuth || (typeof isLoginVisible === "function" && isLoginVisible())) return 0;
+    if (typeof document !== "undefined" && document.hidden) return 0;
+    if (!thumbRetryState || !thumbRetryState.size) return 0;
+    let retried = 0;
+    for (const [p, st] of [...thumbRetryState.entries()]) {
+      if (thumbs.get(p)) {
+        clearThumbRetry(p);
+        continue;
+      }
+      if (thumbs.has(p)) continue;
+      if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+      st.attempts = 0;
+      st.waitingOnline = false;
+      const imgs = findThumbImgsByPath(p);
+      if (!imgs.length) {
+        thumbRetryState.delete(p);
+        continue;
+      }
+      retried++;
+      for (const el of imgs) {
+        const btn = el.parentElement;
+        btn?.classList?.remove("broken");
+        if (el.dataset) delete el.dataset.asked;
+        const target = btn?.classList?.contains("thumb") ? btn : el;
+        observedThumbImgs.delete(target);
+        observeThumbImg(el);
+      }
+    }
+    return retried;
+  }
   async function loadThumb(img) {
     if (cachePreAuth) return;
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
     if (thumbs.get(p)) {
+      clearThumbRetry(p);
       touchThumbLRU(p);
       withCollieStreamScrollAnchor(img, () => {
         applyThumbSrc(img, thumbs.get(p), p);
@@ -48273,6 +48461,7 @@
       }
       thumbs.delete(p);
       thumbs.set(p, u);
+      clearThumbRetry(p);
       clearFileGalleryImgFailed(p);
       thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path, isThumb: !!f.isThumb, origW: f.origW || 0, origH: f.origH || 0 });
       invalidateMdCacheForImage(p);
@@ -48288,8 +48477,13 @@
         if (needsGalRelayout) relayoutJustifiedGalleriesForImage(p);
       });
       evictThumbsLRU();
-    } catch {
+    } catch (err) {
       thumbs.delete(p);
+      const transient = isTransientThumbError(err);
+      if (transient && scheduleThumbRetry(p, img)) {
+        return;
+      }
+      if (!transient) clearThumbRetry(p);
       const affected = new Set();
       if (img.parentElement) affected.add(img.parentElement);
       if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
@@ -48301,7 +48495,7 @@
         for (const btn of affected) {
           const innerImg = btn.querySelector?.("img");
           innerImg?.classList?.remove("is-img-loading");
-          if (btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
+          if (!transient && btn.classList?.contains("file-gal-tile")) degradeFileGalleryTile(btn);
           else btn.classList?.add("broken");
         }
       });
@@ -50794,6 +50988,7 @@
       return;
     }
     const blobUrl = URL.createObjectURL(new Blob([f.blob], { type: imgMime(item.path) }));
+    clearThumbRetry(item.path);
     clearFileGalleryImgFailed(item.path);
     // Keep downscaled chat thumbnails compact in `thumbs`; hold the full-res
     // lightbox blob in `lbTempUrl` so closing the lightbox releases memory.

@@ -959,6 +959,10 @@
     const next = !!offline;
     if (sseStreamOffline === next) return;
     sseStreamOffline = next;
+    if (!next) {
+      dismissHubOfflineToast();
+      if (typeof retryBrokenThumbs === "function") retryBrokenThumbs("sse-online");
+    }
     if (booted && !cachePreAuth) {
       try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
       try { if (activeThreadRoot) syncThreadDrawer(); } catch {}
@@ -967,6 +971,7 @@
   }
   function setConnDotState(online) {
     const isOn = !!online;
+    if (isOn) dismissHubOfflineToast();
     for (const el of [$("#conn"), $("#rail-conn")]) {
       if (!el?.classList) continue;
       if (el.classList.contains("on") !== isOn) el.classList.toggle("on", isOn);
@@ -1013,6 +1018,7 @@
     armResumeAnchor();
     connect({ force });
     reconnectActiveAuxStreams(true);
+    if (reason === "online" && typeof retryBrokenThumbs === "function") retryBrokenThumbs("online");
     if (reason === "pageshow" && hubs.length) loadHubs();
     silentRevalidateOnResume(reason);
   }
@@ -1517,6 +1523,7 @@
       liveEvOfflineTimer = 0;
       setConnDotState(true);
       setSseStreamOffline(false);
+      if (typeof retryBrokenThumbs === "function") retryBrokenThumbs("sse-open");
       if (!window.__collieDemo) {
         const activeUpd = typeof hubUpdatePhase === "function" && (hubUpdatePhase() === "queued" || hubUpdatePhase() === "restarting");
         void checkUpdates(wasReconnect || activeUpd ? undefined : { minAgeMs: 5000 });
@@ -1624,6 +1631,9 @@
     reconnectActiveAuxStreams(needReconnect);
     if (needRevalidate) {
       silentRevalidateOnResume("visible");
+    }
+    if (!isHubDisconnected() && typeof retryBrokenThumbs === "function") {
+      retryBrokenThumbs("visible");
     }
     if (hiddenMs >= 12000) {
       loadExternal({ minIntervalMs: 12000 });
