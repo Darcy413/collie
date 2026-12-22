@@ -3032,7 +3032,7 @@
     const CLAIM_WAIT_MS = 140, PROBE_WAIT_MS = 1000, WATCH_MS = 1000;
     const LOCK_SILENT_MS = 22000, FALLBACK_SILENT_MS = 4000;
     const HANDOVER_GRACE_MS = 2500, FORCE_DEBOUNCE_MS = 1000;
-    const SLIM_SUPER_RE = /"(?:entries|topics|threads|ended_worker_index)_unchanged"\s*:\s*true|"topics_patch"\s*:/;
+    const SLIM_SUPER_RE = /"(?:pinned|workers|entries|topics|threads|ended_worker_index)_unchanged"\s*:\s*true|"(?:topics|workers)_patch"\s*:/;
 
     let closed = false, leader = false, stealing = false;
     let mode = hasWebLocks() ? "locks" : "heartbeat";
@@ -4332,6 +4332,7 @@
       collieTouchMomentum = false;
       clearPendingOlderRetry();
       cancelOlderRecheckRAF();
+      cancelTopicReadSync();
       deferredScrollMask = 0;
       pendingOlderCommit = null;
       olderCommitChainLatch = false;
@@ -4346,6 +4347,7 @@
       }
     }
     if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
+    flushDeferredTopicReadSync();
     if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
       if (sc && sc.scrollTop < 0) {
         schedulePendingOlderRetry(80);
@@ -4399,12 +4401,15 @@
     const mask = liveUpdateMask;
     liveUpdateMask = 0;
     if (!mask) return;
+    // Read-heavy Collie timeline update runs before sidebar DOM writes so
+    // renderSuper() measures a clean layout tree instead of triggering a forced
+    // full-document style recalc after renderSide().
+    if ((mask & LIVE_SUPER) && view === "collie") renderSuper();
     if (mask & LIVE_SIDE) renderSide();
     if (mask & LIVE_PENDING_BARS) renderRouterPendingBars();
     if (mask & LIVE_UPDATE_ENTRY) renderUpdateEntry();
     if ((mask & LIVE_HEAD) && view === "pane") renderHead();
     if ((mask & LIVE_HEAD || mask & LIVE_SIDE || mask & LIVE_SUPER) && drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
-    if ((mask & LIVE_SUPER) && view === "collie") renderSuper();
   }
   function scheduleLiveUpdates(mask) {
     if (collieScrolling && view === "collie" && !superComposing && !document.hidden && typeof requestAnimationFrame === "function") {
@@ -4540,8 +4545,8 @@
     const isOn = !!online;
     for (const el of [$("#conn"), $("#rail-conn")]) {
       if (!el?.classList) continue;
-      el.classList.toggle("on", isOn);
-      el.classList.toggle("off", !isOn);
+      if (el.classList.contains("on") !== isOn) el.classList.toggle("on", isOn);
+      if (el.classList.contains("off") !== !isOn) el.classList.toggle("off", !isOn);
     }
   }
   const RELOADED_FOR_UPDATE_KEY = "collie.reloadedForUpdate";
@@ -4606,7 +4611,37 @@
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
+    const pinnedUnchanged = !Array.isArray(rawSup?.pinned) && !!rawSup?.pinned_unchanged && Array.isArray(sup?.pinned);
+    const workersUnchanged = !Array.isArray(rawSup?.workers) && !!rawSup?.workers_unchanged && !Array.isArray(rawSup?.workers_patch) && Array.isArray(sup?.workers);
     const entriesUnchanged = !Array.isArray(rawSup?.entries) && !!rawSup?.entries_unchanged && Array.isArray(sup?.entries);
+    const topicsUnchanged = !Array.isArray(rawSup?.topics) && !!rawSup?.topics_unchanged && !Array.isArray(rawSup?.topics_patch) && Array.isArray(sup?.topics);
+    const threadsUnchanged = !Array.isArray(rawSup?.threads) && !!rawSup?.threads_unchanged && Array.isArray(sup?.threads);
+    const endedIdxUnchanged = !Array.isArray(rawSup?.ended_worker_index) && !!rawSup?.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index);
+    const prevSideMeta = hadSyncedBefore ? [
+      sup.router?.status || "",
+      sup.router?.turn_kind || "",
+      sup.queued || 0,
+      sup.timers_count ?? "",
+      sup.follow?.next || "",
+      sup.last_read_entry_id || "",
+      (sup.pending || []).length,
+      sup.pending?.[0]?.id || "",
+      sup.pending?.[sup.pending.length - 1]?.id || "",
+      sup.integrations_summary?.error || 0,
+      sup.plugins_summary?.error || 0,
+      sup.peers_summary?.pending_incoming || 0,
+      sup.peers_summary?.active || 0,
+    ].join("|") : "";
+    const prevPendBarMeta = hadSyncedBefore ? [
+      sup.paused ? 1 : 0,
+      sup.router?.alive ? 1 : 0,
+      sup.router?.status || "",
+      sup.router?.fallback_active ? 1 : 0,
+      sup.router?.pending_switch?.kind || "",
+      sup.router?.pending_switch?.model || "",
+      sup.router?.error?.code || "",
+      sup.peers_summary?.pending_incoming || 0,
+    ].join("|") : "";
     const rawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : (entriesUnchanged ? sup.entries : []);
     if (!entriesUnchanged) ingestEntryFileMeta(rawEntries);
     const firstPrevId = sup.entries?.[0]?.id || "";
@@ -4659,10 +4694,12 @@
       : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
-    for (const pw of sup.workers || []) {
-      if (pw && !pw.ended && pw.status === "blocked" && !pw.ask_silenced) {
-        if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
-        if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
+    if (!workersUnchanged) {
+      for (const pw of sup.workers || []) {
+        if (pw && !pw.ended && pw.status === "blocked" && !pw.ask_silenced) {
+          if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
+          if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
+        }
       }
     }
     const prevHadOlder = !anchorWin ? canLoadOlder() : false;
@@ -4761,7 +4798,40 @@
         scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0));
       }
     } else {
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0) | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
+      const nextSideMeta = hadSyncedBefore ? [
+        sup.router?.status || "",
+        sup.router?.turn_kind || "",
+        sup.queued || 0,
+        sup.timers_count ?? "",
+        sup.follow?.next || "",
+        sup.last_read_entry_id || "",
+        (sup.pending || []).length,
+        sup.pending?.[0]?.id || "",
+        sup.pending?.[sup.pending.length - 1]?.id || "",
+        sup.integrations_summary?.error || 0,
+        sup.plugins_summary?.error || 0,
+        sup.peers_summary?.pending_incoming || 0,
+        sup.peers_summary?.active || 0,
+      ].join("|") : "";
+      const nextPendBarMeta = hadSyncedBefore ? [
+        sup.paused ? 1 : 0,
+        sup.router?.alive ? 1 : 0,
+        sup.router?.status || "",
+        sup.router?.fallback_active ? 1 : 0,
+        sup.router?.pending_switch?.kind || "",
+        sup.router?.pending_switch?.model || "",
+        sup.router?.error?.code || "",
+        sup.peers_summary?.pending_incoming || 0,
+      ].join("|") : "";
+      const sideUnchanged = hadSyncedBefore && !appliedLiveState && workersUnchanged && endedIdxUnchanged
+        && topicsUnchanged && threadsUnchanged && entriesUnchanged && nextSideMeta === prevSideMeta;
+      const pendBarUnchanged = hadSyncedBefore && !appliedLiveState && nextPendBarMeta === prevPendBarMeta;
+      const mask = (sideUnchanged ? 0 : LIVE_SIDE)
+        | (pendBarUnchanged ? 0 : LIVE_PENDING_BARS)
+        | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0)
+        | (view === "collie" ? LIVE_SUPER : 0)
+        | (view === "pane" ? LIVE_HEAD : 0);
+      if (mask) scheduleLiveUpdates(mask);
     }
     return true;
   }
@@ -4850,6 +4920,14 @@
       if (!obj || typeof obj !== "object") return "";
       if ((obj.chat_revision || 0) !== (sup.chat_revision || 0)) return "";
       if (lid && apiEtags.get("super") && apiEtags.get("super") !== lid) return "";
+      if (obj.pinned_unchanged) {
+        if (!Array.isArray(sup.pinned)) return "";
+        obj.pinned = sup.pinned;
+      }
+      if (obj.workers_unchanged || obj.workers_patch) {
+        if (!Array.isArray(sup.workers)) return "";
+        obj.workers = sup.workers;
+      }
       if (obj.entries_unchanged) {
         if (!Array.isArray(sup.entries)) return "";
         if (cacheDeferredOlder.length) {
@@ -4871,6 +4949,9 @@
         if (!Array.isArray(sup.ended_worker_index)) return "";
         obj.ended_worker_index = sup.ended_worker_index;
       }
+      delete obj.pinned_unchanged;
+      delete obj.workers_unchanged;
+      delete obj.workers_patch;
       delete obj.entries_unchanged;
       delete obj.topics_unchanged;
       delete obj.topics_patch;
@@ -7094,11 +7175,107 @@
     if (!el || typeof el.getBoundingClientRect !== "function") return false;
     return rectVisibleInViewport(el.getBoundingClientRect(), sr);
   }
+  const TOPIC_READ_SYNC_THROTTLE_MS = 160;
+  let _topicReadSyncLastAt = 0;
+  let _topicReadSyncTimer = 0;
+  let _topicReadSyncRAF = 0;
+  let _topicReadSyncPending = null;
+  let _lastTopicViewportKey = "";
+
+  function cancelTopicReadSync() {
+    if (_topicReadSyncTimer) { clearTimeout(_topicReadSyncTimer); _topicReadSyncTimer = 0; }
+    if (_topicReadSyncRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(_topicReadSyncRAF);
+    }
+    _topicReadSyncRAF = 0;
+    _topicReadSyncPending = null;
+  }
+  function isCollieScrollBusyForTopicRead() {
+    return !!(collieScrolling || collieTouchActive || (typeof collieScroll === "function" && collieScroll().smoothScrolling));
+  }
+  function runPendingTopicReadSync() {
+    const req = _topicReadSyncPending;
+    _topicReadSyncPending = null;
+    if (!req) return;
+    if (!req.settle && isCollieScrollBusyForTopicRead()) {
+      _topicReadSyncPending = req;
+      return;
+    }
+    syncTopicReadFromMainViewport(req);
+  }
+  function scheduleTopicReadSync(opts = {}) {
+    if (!_hasAnyTopicUnread && !_topicDwellTimers.size && !opts.force) return false;
+    const prev = _topicReadSyncPending;
+    _topicReadSyncPending = {
+      fromUserScroll: !!(prev?.fromUserScroll || opts.fromUserScroll),
+      allowDwellArm: !!(prev?.allowDwellArm || opts.allowDwellArm),
+      skipRender: prev ? (prev.skipRender && !!opts.skipRender) : !!opts.skipRender,
+      settle: !!(prev?.settle || opts.settle),
+    };
+    // Defer layout-measuring viewport scan while actively scrolling; settle on scroll stop.
+    if (!opts.settle && isCollieScrollBusyForTopicRead()) {
+      if (_topicReadSyncTimer) { clearTimeout(_topicReadSyncTimer); _topicReadSyncTimer = 0; }
+      return false;
+    }
+    const now = performance.now();
+    const waitMs = opts.settle ? 0 : Math.max(0, TOPIC_READ_SYNC_THROTTLE_MS - (now - _topicReadSyncLastAt));
+    if (waitMs > 0) {
+      if (!_topicReadSyncTimer) {
+        _topicReadSyncTimer = setTimeout(() => {
+          _topicReadSyncTimer = 0;
+          if (!_topicReadSyncPending) return;
+          if (!_topicReadSyncPending.settle && isCollieScrollBusyForTopicRead()) return;
+          if (typeof requestAnimationFrame === "function") {
+            if (_topicReadSyncRAF) return;
+            let ranSync = false;
+            const id = requestAnimationFrame(() => {
+              ranSync = true;
+              _topicReadSyncRAF = 0;
+              runPendingTopicReadSync();
+            });
+            if (!ranSync) _topicReadSyncRAF = id;
+          } else {
+            runPendingTopicReadSync();
+          }
+        }, waitMs);
+      }
+      return false;
+    }
+    if (_topicReadSyncTimer) { clearTimeout(_topicReadSyncTimer); _topicReadSyncTimer = 0; }
+    if (typeof requestAnimationFrame === "function") {
+      if (_topicReadSyncRAF) return false;
+      let ranSync = false;
+      const id = requestAnimationFrame(() => {
+        ranSync = true;
+        _topicReadSyncRAF = 0;
+        runPendingTopicReadSync();
+      });
+      if (!ranSync) _topicReadSyncRAF = id;
+      return false;
+    }
+    runPendingTopicReadSync();
+    return true;
+  }
+  function flushDeferredTopicReadSync() {
+    if (!_topicReadSyncPending) return false;
+    if (isCollieScrollBusyForTopicRead()) return false;
+    _topicReadSyncPending.settle = true;
+    return scheduleTopicReadSync({ settle: true });
+  }
   function syncTopicReadFromMainViewport(opts = {}) {
+    _topicReadSyncLastAt = performance.now();
     loadSessionReadEntryIds();
     const entries = opts.entries || allKnownEntries();
     const scanKey = `${entriesFingerprint(entries)}|${_sessionReadGen}|rc:${readCursorId || ""}|sr:${serverReadCursorId || ""}`;
     if (!_hasAnyTopicUnread && !_topicDwellTimers.size && scanKey === _lastTopicScanKey) {
+      return false;
+    }
+    const fromUserScroll = !!opts.fromUserScroll;
+    const allowPassiveArm = !!opts.allowDwellArm && !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false) && isUserRecentlyActive();
+    const boxPre = $("#super-thread");
+    const scPre = boxPre?.parentElement;
+    const vpKey = `${scanKey}|st:${Math.round(scPre?.scrollTop || 0)}|ch:${scPre?.clientHeight || 0}|pa:${allowPassiveArm ? 1 : 0}|ar:${activeThreadRoot || ""}|td:${tdDrawer?.hidden ? 1 : 0}`;
+    if (!fromUserScroll && !opts.settle && _hasAnyTopicUnread && vpKey === _lastTopicViewportKey) {
       return false;
     }
     const info = opts.threadInfo || computeReplyThreads(entries);
@@ -7122,16 +7299,16 @@
     }
     if (!unreadItems.length) {
       _lastTopicScanKey = scanKey;
+      _lastTopicViewportKey = "";
       return false;
     }
-    const fromUserScroll = !!opts.fromUserScroll;
     if (isMainChatObscuredForRead(true)) {
       clearAllTopicDwellTimers();
+      _lastTopicViewportKey = "";
       return false;
     }
-    const allowPassiveArm = !!opts.allowDwellArm && !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false) && isUserRecentlyActive();
-    const box = $("#super-thread");
-    const sc = box?.parentElement;
+    const box = boxPre;
+    const sc = scPre;
     if (!box || !sc || sc.clientHeight <= 0 || typeof sc.getBoundingClientRect !== "function") {
       return false;
     }
@@ -7230,6 +7407,9 @@
       renderCollieThreadsMenu(info, entries);
     }
     _lastTopicScanKey = `${entriesFingerprint(entries)}|${_sessionReadGen}|rc:${readCursorId || ""}|sr:${serverReadCursorId || ""}`;
+    _lastTopicViewportKey = (!changed && _hasAnyTopicUnread)
+      ? `${_lastTopicScanKey}|st:${Math.round(sc?.scrollTop || 0)}|ch:${sc?.clientHeight || 0}|pa:${allowPassiveArm ? 1 : 0}|ar:${activeThreadRoot || ""}|td:${tdDrawer?.hidden ? 1 : 0}`
+      : "";
     return changed;
   }
   function normSup(s, opts = null) {
@@ -7245,6 +7425,24 @@
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
     if (liveSuperSynced && revision < previous) return sup;
+    if (!Array.isArray(s.pinned)) {
+      s.pinned = (s.pinned_unchanged && Array.isArray(sup?.pinned)) ? sup.pinned : [];
+    }
+    delete s.pinned_unchanged;
+    if (!Array.isArray(s.workers)) {
+      s.workers = (s.workers_unchanged && Array.isArray(sup?.workers)) ? sup.workers : [];
+    }
+    if (Array.isArray(s.workers_patch) && s.workers_patch.length && Array.isArray(s.workers)) {
+      const byName = new Map();
+      for (const pw of s.workers_patch) {
+        if (pw?.name) byName.set(pw.name, pw);
+      }
+      if (byName.size) {
+        s.workers = s.workers.map((w) => (w && byName.has(w.name) ? byName.get(w.name) : w));
+      }
+    }
+    delete s.workers_patch;
+    delete s.workers_unchanged;
     if (!Array.isArray(s.entries)) {
       s.entries = (s.entries_unchanged && Array.isArray(sup?.entries)) ? sup.entries : [];
     }
@@ -7337,6 +7535,7 @@
     s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {
+      if (s.pinned === sup?.pinned) s.pinned = s.pinned.slice();
       const pinIds = new Set(s.pinned.map((p) => p?.id).filter(Boolean));
       const cleanPending = [];
       for (let i = 0; i < s.pending.length; i++) {
@@ -7750,7 +7949,10 @@
       box._keyedMap = nodeMap;
       if (box.children.length) box.innerHTML = "";
     }
-    const anim = !!(mode && ready && !box.hidden && gmLive());
+    const sideCollapsedHidden = box.id !== "rail-live"
+      && !!$(".app")?.classList?.contains?.("side-collapsed")
+      && !$(".app")?.classList?.contains?.("side-open");
+    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);
@@ -8189,7 +8391,7 @@
       np.classList.add("attn");
       np.classList.remove("unread");
       setText(np, "");
-      if (np.title !== "") { np.title = ""; np.removeAttribute("aria-label"); }
+      if (np.title !== "") { np.title = ""; np.removeAttribute?.("aria-label"); }
     }
     const railCollieDot = $("#rail-collie-dot");
     if (railCollieDot) railCollieDot.hidden = !(totalPending > 0 || unreadCount > 0);
@@ -8198,9 +8400,12 @@
   function syncSideActive(opts = {}) {
     const syncNavAct = (el, on) => {
       if (!el) return;
-      el.classList.toggle("active", on);
-      if (on) el.setAttribute("aria-current", "page");
-      else el.removeAttribute("aria-current");
+      if (el.classList?.contains?.("active") !== on) el.classList?.toggle?.("active", on);
+      if (on) {
+        if (el.getAttribute?.("aria-current") !== "page") el.setAttribute?.("aria-current", "page");
+      } else if (!el.hasAttribute || el.hasAttribute("aria-current")) {
+        el.removeAttribute?.("aria-current");
+      }
     };
     syncNavAct($("#nav-collie"), view === "collie");
     syncNavAct($("#nav-auto"), view === "auto");
@@ -8606,15 +8811,16 @@
     const hasAutoSub = !!autoSub.text;
     if (autoSubEl) {
       setText(autoSubEl, autoSub.text);
-      autoSubEl.hidden = !hasAutoSub;
+      if (autoSubEl.hidden !== !hasAutoSub) autoSubEl.hidden = !hasAutoSub;
       const subTitle = hasAutoSub ? autoSub.title : "";
       if (autoSubEl.title !== subTitle) autoSubEl.title = subTitle;
-      autoSubEl.classList.toggle("is-err", !!autoSub.err);
-      autoSubEl.classList.toggle("is-queued", !!autoSub.queued);
-      autoSubEl.classList.remove("follow");
+      const isErr = !!autoSub.err, isQueued = !!autoSub.queued;
+      if (autoSubEl.classList.contains("is-err") !== isErr) autoSubEl.classList.toggle("is-err", isErr);
+      if (autoSubEl.classList.contains("is-queued") !== isQueued) autoSubEl.classList.toggle("is-queued", isQueued);
+      if (autoSubEl.classList.contains("follow")) autoSubEl.classList.remove("follow");
     }
     const autoRightEl = autoSubEl?.closest?.(".nav-auto-right") || $(".nav-auto-right");
-    if (autoRightEl) autoRightEl.hidden = !hasAutoSub;
+    if (autoRightEl && autoRightEl.hidden !== !hasAutoSub) autoRightEl.hidden = !hasAutoSub;
     const autoTip = autoSub.title || tx("side.autoTitle", "自动化 · 接入与定时");
     for (const el of [$("#nav-auto"), $("#rail-auto")]) {
       if (el && el.title !== autoTip) el.title = autoTip;
@@ -8625,15 +8831,15 @@
     // Keep #nav-int-err hidden: error count lives once in #nav-auto-sub to avoid duplicate digits (#t23443).
     const nie = $("#nav-int-err");
     if (nie) {
-      nie.hidden = true;
+      if (!nie.hidden) nie.hidden = true;
       setText(nie, "");
       if (nie.title) nie.title = "";
     }
     const hasAutoDot = intErr > 0 || (sup.queued || 0) > 0;
     const navAutoDot = $("#nav-auto-dot");
-    if (navAutoDot) navAutoDot.hidden = !hasAutoDot;
+    if (navAutoDot && navAutoDot.hidden !== !hasAutoDot) navAutoDot.hidden = !hasAutoDot;
     const railAutoDot = $("#rail-auto-dot");
-    if (railAutoDot) railAutoDot.hidden = !hasAutoDot;
+    if (railAutoDot && railAutoDot.hidden !== !hasAutoDot) railAutoDot.hidden = !hasAutoDot;
     const peerPending = Number(sup.peers_summary?.pending_incoming) || 0;
     const peerActive = Number(sup.peers_summary?.active) || 0;
     const peerTip = peerPending > 0 ? tx("side.palsTipReq", "狗友 · {n} 条狗友申请", { n: peerPending }) : peerActive > 0 ? tx("side.palsTipOnline", "狗友 · {n} 位在线", { n: peerActive }) : tx("side.pals", "狗友");
@@ -8641,17 +8847,17 @@
       if (el && el.title !== peerTip) el.title = peerTip;
     }
     const navPeersDot = $("#nav-peers-dot");
-    if (navPeersDot) navPeersDot.hidden = !(peerPending > 0);
+    if (navPeersDot && navPeersDot.hidden !== !(peerPending > 0)) navPeersDot.hidden = !(peerPending > 0);
     const railPeersDot = $("#rail-peers-dot");
-    if (railPeersDot) railPeersDot.hidden = !(peerPending > 0);
+    if (railPeersDot && railPeersDot.hidden !== !(peerPending > 0)) railPeersDot.hidden = !(peerPending > 0);
     // Keep #nav-queue hidden: queued count replaces #nav-auto-sub in place (#t17505).
     const navQueue = $("#nav-queue");
     if (navQueue) {
-      navQueue.hidden = true;
+      if (!navQueue.hidden) navQueue.hidden = true;
       setText(navQueue, "");
     }
     const navAutoPills = nie?.closest?.(".nav-auto-pills") || navQueue?.closest?.(".nav-auto-pills") || $(".nav-auto-pills");
-    if (navAutoPills) navAutoPills.hidden = true;
+    if (navAutoPills && !navAutoPills.hidden) navAutoPills.hidden = true;
     if (typeof renderSidePluginPages === "function") renderSidePluginPages();
     if (typeof renderHubSwitcher === "function") renderHubSwitcher();
     syncSideActive({ skipBadge: true });
@@ -9930,7 +10136,7 @@
   let pendingJumpEntry = null;
 
   var _collieLayoutRAF = 0;
-  var _collieLayoutPending = { topHeight: false, unreadAnchor: null, focusInput: false };
+  var _collieLayoutPending = { topHeight: false, unreadAnchor: null, focusInput: false, notebookScrollEdge: false };
   function cancelCollieLayoutBatch() {
     if (_collieLayoutRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieLayoutRAF);
@@ -9939,15 +10145,18 @@
     _collieLayoutPending.topHeight = false;
     _collieLayoutPending.unreadAnchor = null;
     _collieLayoutPending.focusInput = false;
+    _collieLayoutPending.notebookScrollEdge = false;
   }
   function flushCollieLayoutBatch() {
     const needTopH = _collieLayoutPending.topHeight;
     const pendingAnchor = _collieLayoutPending.unreadAnchor;
     const anchorJob = pendingAnchor?.seq === ScrollController.progSeq ? pendingAnchor : null;
     const needFocus = _collieLayoutPending.focusInput;
+    const needNpEdge = _collieLayoutPending.notebookScrollEdge;
     _collieLayoutPending.topHeight = false;
     _collieLayoutPending.unreadAnchor = null;
     _collieLayoutPending.focusInput = false;
+    _collieLayoutPending.notebookScrollEdge = false;
 
     // ── READ PHASE: gather all layout metrics before any DOM write ──
     let topH = 0;
@@ -9971,10 +10180,14 @@
         sepRect: (sepEl && firstEl && typeof sepEl.getBoundingClientRect === "function") ? sepEl.getBoundingClientRect() : null,
       };
     }
+    const npEdgeMore = needNpEdge && typeof readNotebookScrollEdge === "function" ? readNotebookScrollEdge() : null;
 
     // ── WRITE PHASE: apply style & scroll updates without interleaved reads ──
     if (needTopH && topH > 0 && typeof syncCollieTopHeight === "function") {
       syncCollieTopHeight(topH);
+    }
+    if (npEdgeMore !== null && typeof writeNotebookScrollEdge === "function") {
+      writeNotebookScrollEdge(npEdgeMore);
     }
     if (anchorJob?.seq === ScrollController.progSeq && view === "collie" && typeof applySuperUnreadAnchorScrollNow === "function") {
       applySuperUnreadAnchorScrollNow(anchorJob.scroller, anchorJob.box, anchorJob.allEntries, anchorJob.forceBottom, preRead);
@@ -10003,6 +10216,7 @@
     if (job.topHeight) _collieLayoutPending.topHeight = true;
     if (job.unreadAnchor) _collieLayoutPending.unreadAnchor = { ...job.unreadAnchor, seq: ScrollController.progSeq };
     if (job.focusInput) _collieLayoutPending.focusInput = true;
+    if (job.notebookScrollEdge) _collieLayoutPending.notebookScrollEdge = true;
     if (typeof requestAnimationFrame === "function") {
       if (!_collieLayoutRAF) {
         let fired = false;
@@ -10855,7 +11069,7 @@
       }
       if (nudge) nudge.hidden = !st.warn;
       if (nudgePct) nudgePct.textContent = st.pct + "%";
-      if (ringFill) {
+      if (ringFill?.style?.setProperty) {
         ringFill.style.setProperty("stroke-dasharray", CHP_RING_C.toFixed(2));
         ringFill.style.setProperty("stroke-dashoffset", (CHP_RING_C * (1 - st.pct / 100)).toFixed(2));
       }
@@ -17366,17 +17580,21 @@
     if (!latestId) return;
     if (entryIdNum(latestId) <= entryIdNum(readCursorId) && entryIdNum(latestId) <= entryIdNum(serverReadCursorId)) return;
     const sc = $("#super-thread")?.parentElement;
-    if (!sc || sc.clientHeight <= 0) return;
-    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    const hasPreDist = typeof opts?.dist === "number";
+    if (!hasPreDist && (!sc || sc.clientHeight <= 0)) return;
+    const dist = hasPreDist ? opts.dist : (sc.scrollHeight - sc.scrollTop - sc.clientHeight);
     if (dist > AT_BOTTOM_PX && (!opts?.allowVisibleTail || !isCollieInVisibleTailReadZone(sc))) return;
     commitChatRead(latestId, opts);
-    updateSuperJump();
+    if (!opts?.skipJump) updateSuperJump(hasPreDist ? { dist } : undefined);
   }
   let olderGuardUntil = 0, collieScrollDir = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
     if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
-    if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
+    if (_hasAnyTopicUnread) {
+      if (collieScrolling || collieTouchActive) scheduleTopicReadSync({ fromUserScroll: true });
+      else syncTopicReadFromMainViewport({ fromUserScroll: true });
+    }
     if (activeThreadRoot) return;
     if (skippedUnreadReturn) {
       if (!skippedUnreadReturn.returning && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
@@ -18718,7 +18936,10 @@
     }
     captureViewScroll("collie", null, navCur);
     updateSuperJump();
-    if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
+    if (_hasAnyTopicUnread) {
+      if (collieScrolling || collieTouchActive) scheduleTopicReadSync({ fromUserScroll: true });
+      else syncTopicReadFromMainViewport({ fromUserScroll: true });
+    }
     if (isCanceled()) return;
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
@@ -27397,6 +27618,13 @@
     return null;
   }
 
+  function readSuperScrollerMetrics(sc) {
+    const ch = sc ? sc.clientHeight : 0;
+    const st = sc ? sc.scrollTop : 0;
+    const dist = ch > 0 ? (sc.scrollHeight - st - ch) : 0;
+    return { ch, st, dist, nearBottom: !sc || ch <= 0 || dist <= AT_BOTTOM_PX };
+  }
+
   function renderSuper(opts) {
     ingestEntryFileMeta(sup?.entries);
     const force = opts === true || !!opts?.force;
@@ -27428,7 +27656,8 @@
     const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
       && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && !scrollLock && view === "collie";
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock && !shouldApplyUnreadAnchor;
-    const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
+    const pre = readSuperScrollerMetrics(scroller);
+    const distBefore = needDistRead ? pre.dist : 0;
     const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom
       : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX || ScrollController.isAtTrackedBottom(scroller));
     if (forceBottom) {
@@ -27457,7 +27686,7 @@
         || ScrollController.captureReadingAnchor(scroller);
       return liveAnchor;
     };
-    const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
+    const prevScrollTop = needLiveAnchor ? pre.st : 0;
     const wasWorking = !wk.hidden && !wk.classList?.contains?.("is-ack-leaving");
     const wasSilentAck = !wk.hidden && !!wk.classList?.contains?.("is-ack-flash");
     const prevBusy = wasWorking ? (wk.querySelector?.(".wk-t")?.textContent ?? wk.textContent) : "";
@@ -27480,7 +27709,7 @@
       && !(collieInitialAnchor?.mode === "unread")
       && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom);
     const canWkEnterFlip = (wasWkHidden || wasWkCollapsing) && allowWkFlipBase && !drawerFreezeMain
-      && (forceBottom ? isCollieNearBottom(scroller) : atBottom);
+      && (forceBottom ? pre.nearBottom : atBottom);
     const canWkExitFlip = !wasWkHidden && allowWkFlipBase;
     let wkEnterSnap = null;
     let wkExitSnap = null;
@@ -27524,7 +27753,7 @@
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
     const routerRegionErr = !onbActiveNow && !routerAuthErr ? routerRegionNoticeError(r) : null;
     const willAnchorAtUnread = shouldApplyUnreadAnchor && !!sessionUnreadMarkerId;
-    const mainAtBottomForMsg = !anchorWin && !willAnchorAtUnread && (forceBottom || shouldApplyUnreadAnchor || initialBottomLock || stickBottomLock || (scroller ? isCollieNearBottom(scroller) : true));
+    const mainAtBottomForMsg = !anchorWin && !willAnchorAtUnread && (forceBottom || shouldApplyUnreadAnchor || initialBottomLock || stickBottomLock || pre.nearBottom);
     lastMsgNearBottom = mainAtBottomForMsg;
     const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !anchorWin);
     const msgCtx = computeMsgStateContext(allEntries, {
@@ -27567,7 +27796,7 @@
         if (!busyChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
           if (activeThreadRoot) syncThreadDrawer();
-          updateSuperJump();
+          updateSuperJump(pre.ch > 0 ? { dist: pre.dist } : undefined);
           return;
         }
         syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
@@ -27609,10 +27838,10 @@
       }
       _inRenderSuper = prevInRenderSuper;
       if (!prevInRenderSuper) syncCollieInlineFocus();
-      if (!isEmptyChat && !(shouldApplyUnreadAnchor && !unreadAnchorApplied)) {
-        syncTopicReadFromMainViewport({ threadInfo: knownThreadInfo, entries: knownEntries, allowDwellArm: true, skipRender: true });
-      }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
+      if (!isEmptyChat && !(shouldApplyUnreadAnchor && !unreadAnchorApplied) && (_hasAnyTopicUnread || _topicDwellTimers.size)) {
+        scheduleTopicReadSync({ allowDwellArm: true });
+      }
     }
   }
   $("#super-thread")._loadMore = () => canLoadOlder() && loadOlder();
@@ -27673,7 +27902,7 @@
           }
         }
         ScrollController.restoreGeometry(sc, pinScreen && !restore && !snap.atBottom ? { ...snap, pinScreen: true } : snap);
-      } else {
+      } else if (viewportChanged || (!collieResizeAnchorTimer && !collieScrolling && !collieTouchActive && !ScrollController.readingPosition)) {
         ScrollController.rememberReadingPosition(sc);
       }
       const moved = Math.abs(sc.scrollTop - prevTop) > 0.5;
@@ -27689,11 +27918,16 @@
       if (!sc || view !== "collie" || isLayoutGliding() || isKbFlipActive()) return false;
       const w = sc.clientWidth, h = sc.clientHeight;
       if (w <= 0 || h <= 0) return false;
-      const top = sc.getBoundingClientRect?.().top ?? collieResizeTop;
       const initializing = !collieResizeW && !collieResizeH;
       const widthChanged = w !== collieResizeW;
+      const heightChanged = h !== collieResizeH;
+      if (!forceWidth && !initializing && !widthChanged && !heightChanged
+        && (_inRenderSuper || _collieStreamAnchorDepth > 0 || collieScrolling || collieTouchActive || ScrollController.smoothScrolling)) {
+        return false;
+      }
+      const top = sc.getBoundingClientRect?.().top ?? collieResizeTop;
       const topShifted = Math.abs(top - collieResizeTop) > 0.5;
-      const viewportChanged = forceWidth || widthChanged || h !== collieResizeH || topShifted;
+      const viewportChanged = forceWidth || widthChanged || heightChanged || topShifted;
       collieResizeW = w;
       collieResizeH = h;
       collieResizeTop = top;
@@ -27769,7 +28003,16 @@
     }, true);
 
     if (sc && typeof ResizeObserver === "function") {
-      const observer = new ResizeObserver(() => reconcileCollieGeometry());
+      const observer = new ResizeObserver((entries) => {
+        if (view !== "collie" || isLayoutGliding() || isKbFlipActive()) return;
+        const scResized = !Array.isArray(entries) || entries.some((e) => e?.target === sc);
+        if (!scResized && (_inRenderSuper || _collieStreamAnchorDepth > 0 || collieScrolling || collieTouchActive
+          || ScrollController.smoothScrolling || sc._foldRevealDriving || isSuperRowFlipActive()
+          || olderBusy || newerBusy || vvTransitioning)) {
+          return;
+        }
+        reconcileCollieGeometry();
+      });
       observer.observe(sc);
       observer.observe(box);
       const working = $("#super-working");
@@ -27872,29 +28115,36 @@
       Math.max(40, Math.floor(maxRange * 0.45)),
     );
     const maybePrefetchOlder = (opts = null) => {
-      if (view !== "collie" || activeJump || !sc || sc.scrollTop < 0 || performance.now() < programmaticScrollUntil) return;
+      if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
+      const st = typeof opts?.st === "number" ? opts.st : sc.scrollTop;
+      if (st < 0) return;
       if (pendingOlderCommit) return;
       if (olderBusy) {
-        if (!olderShowRow && !olderBgFetch && !collieTouchActive && !(collieTouchMomentum && collieScrolling) && sc.scrollTop <= 60) {
+        if (!olderShowRow && !olderBgFetch && !collieTouchActive && !(collieTouchMomentum && collieScrolling) && st <= 60) {
           showOlderRowIfAtTop(true);
         }
         return;
       }
       if (!canLoadOlder()) return;
-      const maxRange = sc.scrollHeight - sc.clientHeight;
+      const sh = typeof opts?.sh === "number" ? opts.sh : sc.scrollHeight;
+      const ch = typeof opts?.ch === "number" ? opts.ch : sc.clientHeight;
+      const maxRange = sh - ch;
       const edgePx = prefetchEdgePx(maxRange);
       if (olderCommitChainLatch) {
-        if (opts?.fromUserScroll && maxRange > 100 && sc.scrollTop >= edgePx && Math.abs(sc.scrollTop - olderCommitTop) > 16) {
+        if (opts?.fromUserScroll && maxRange > 100 && st >= edgePx && Math.abs(st - olderCommitTop) > 16) {
           olderCommitChainLatch = false;
         }
         return;
       }
-      if (maxRange > 100 && sc.scrollTop < edgePx) loadOlder();
+      if (maxRange > 100 && st < edgePx) loadOlder();
     };
-    const maybePrefetchNewer = () => {
+    const maybePrefetchNewer = (opts = null) => {
       if (view !== "collie" || activeJump || !sc || !anchorWin || performance.now() < programmaticScrollUntil) return;
-      const maxRange = sc.scrollHeight - sc.clientHeight;
-      const dist = Math.max(0, maxRange - sc.scrollTop);
+      const sh = typeof opts?.sh === "number" ? opts.sh : sc.scrollHeight;
+      const ch = typeof opts?.ch === "number" ? opts.ch : sc.clientHeight;
+      const st = typeof opts?.st === "number" ? opts.st : sc.scrollTop;
+      const maxRange = sh - ch;
+      const dist = Math.max(0, maxRange - st);
       if (newerBusy) {
         if (!newerShowRow && dist <= 60) showNewerRowIfAtBottom(true);
         return;
@@ -27942,33 +28192,39 @@
         const sawUser = superJumpScrollSawUser;
         superJumpScrollSawUser = false;
         superJumpScrollRAF = 0;
+        // Single read phase for this rAF frame before any DOM writes (updateSuperJump etc.).
+        const st = sc.scrollTop;
+        const ch = sc.clientHeight;
+        const sh = sc.scrollHeight;
+        const distNow = sh - st - ch;
+        const nowRun = performance.now();
         if (sawUser && skippedUnreadReturn && !skippedUnreadReturn.returning && !anchorWin
-          && performance.now() >= programmaticScrollUntil
+          && nowRun >= programmaticScrollUntil
           && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
           skippedUnreadReturn = null;
         }
         if (sawUser && jumpReturnOrigin && !jumpReturnOrigin.returning
-          && performance.now() >= programmaticScrollUntil) {
-          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+          && nowRun >= programmaticScrollUntil) {
           const sameWin = !anchorWin === !jumpReturnOrigin.fromAnchorWin;
-          if ((!anchorWin && distNow <= 42) || (sameWin && Math.abs(sc.scrollTop - jumpReturnOrigin.scrollTop) <= 84)) {
+          if ((!anchorWin && distNow <= 42) || (sameWin && Math.abs(st - jumpReturnOrigin.scrollTop) <= 84)) {
             jumpReturnOrigin = null;
           }
         }
-        updateSuperJump();
-        if (sawUser && performance.now() >= programmaticScrollUntil) {
+        if (sawUser && nowRun >= programmaticScrollUntil) {
           noteUserActive();
-          if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
-          maybeScheduleReadAtBottom({ fromUserAction: true, allowVisibleTail: collieScrollDir >= 0 });
+          if (_hasAnyTopicUnread) scheduleTopicReadSync({ fromUserScroll: true });
+          maybeScheduleReadAtBottom({ fromUserAction: true, allowVisibleTail: collieScrollDir >= 0, dist: distNow, skipJump: true });
           scheduleScrollReadCheck(260);
-          maybePrefetchOlder({ fromUserScroll: true });
-          maybePrefetchNewer();
+          maybePrefetchOlder({ fromUserScroll: true, st, ch, sh });
+          maybePrefetchNewer({ st, ch, sh });
           if (!anchorWin && older.length) {
-            if (!isCollieNearBottom(sc)) cancelOlderTrimTimer();
+            if (ch > 0 && distNow > AT_BOTTOM_PX) cancelOlderTrimTimer();
             else if ("onscrollend" in window) cancelOlderTrimTimer();
             else scheduleOlderTrimAtBottom(sc, 450);
           }
         }
+        // Write phase: update floating jump button using pre-read dist (zero post-write layout reads).
+        updateSuperJump({ dist: distNow });
       };
       if (typeof requestAnimationFrame === "function") {
         let ranSync = false;
@@ -27987,7 +28243,10 @@
         }
         if (performance.now() >= programmaticScrollUntil && performance.now() >= collieResizeGraceUntil) {
           scheduleScrollReadCheck(120);
-          onCollieUserScrollSettled();
+          if (!collieScrolling) {
+            onCollieUserScrollSettled();
+            flushDeferredTopicReadSync();
+          }
         }
         if (!anchorWin && older.length && !activeJump && !collieLayoutLock && isCollieNearBottom(sc)) {
           scheduleOlderTrimAtBottom(sc, 320);
@@ -34919,9 +35178,11 @@
     const liveWillFlip = !sideScrollHydrating && liveChanged && !!liveBox._kR && !liveBox.hidden;
     const recentStructWillFlip = !sideScrollHydrating && recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && listKeysChanged(recentBox, recentSpecs);
     if (shouldOpenLiveGroup) liveGroup.open = true;
-    const grpB = (!sideScrollHydrating && (liveWillFlip || wasHid))
+    const sidePanelHidden = !!$(".app")?.classList?.contains?.("side-collapsed")
+      && !$(".app")?.classList?.contains?.("side-open");
+    const grpB = (!sideScrollHydrating && !sidePanelHidden && (liveWillFlip || wasHid))
       ? gmSnap([recGrp, $("#shell-group")])
-      : recentStructWillFlip
+      : (!sidePanelHidden && recentStructWillFlip)
         ? gmSnap([$("#shell-group")])
         : new Map();
 
@@ -54607,6 +54868,8 @@
   var notesExpanded = threadsExpanded, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _npPlansMoreDoneOnly = false, _lastCollieTopH = 0, _lastNotebookRenderKey = "", _lastNbTasksKey = "";
   let _lastNbDateSig = "", _lastNbPlansSig = "", _lastNbFilesSig = "", _lastNbTimersSig = "", _lastNbColdLoading = false;
+  var _npDomGen = 0;
+  let _lastNpExpandedSig = "", _lastNpRefSig = "";
   var _npScrollEdgeRAF = 0;
   function isNotebookColdLoading() {
     return !notebookData && (notebookFetching || _nbInitialLoadArmed);
@@ -54876,7 +55139,7 @@
       try { a.cancel(); } catch {}
     }
     if (notesPane?.style) notesPane.style.height = "";
-    if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+    if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
   }
   function runNotebookTransition(mutateFn, opts = {}) {
     const canAnim = !!(notesPane && notesOpen && gmLive()
@@ -54887,7 +55150,7 @@
       mutateFn();
       if (opts.resetScrollTop && npBodyEl) npBodyEl.scrollTop = 0;
       if (opts.revealEl && canAnim) gmIn(opts.revealEl, opts.revealCls === "is-gm-swap" ? "is-gm-swap" : "is-np-reveal");
-      if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+      if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
       return;
     }
     const wide = isWideNotesViewport();
@@ -54937,7 +55200,7 @@
     }
     if (opts.revealEl) gmIn(opts.revealEl, opts.revealCls === "is-gm-swap" ? "is-gm-swap" : "is-np-reveal");
     if (!anims.length) {
-      if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+      if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
       return;
     }
     const st = { anims, cardAnim, fromH, toH, dur, t0: performance.now(), timer: 0 };
@@ -54955,15 +55218,27 @@
     const b = notesOpen && gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
     return () => { if (!b) return; gmFlip(b, npBodyEl, 190); };
   };
-  function syncNotebookScrollEdge() {
-    if (!notesPane || !npBodyEl || _inNotebookTransition) return;
-    const moreBottom = isWideNotesViewport()
+  function readNotebookScrollEdge() {
+    if (!notesPane || !npBodyEl || _inNotebookTransition) return null;
+    return isWideNotesViewport()
       && notesOpen
       && !notesPane.classList.contains("is-hidden")
       && (npBodyEl.scrollHeight - npBodyEl.scrollTop - npBodyEl.clientHeight) > 2;
-    notesPane.classList.toggle("has-scroll-bottom", moreBottom);
+  }
+  function writeNotebookScrollEdge(moreBottom) {
+    if (!notesPane || moreBottom === null) return;
+    if (notesPane.classList.contains("has-scroll-bottom") !== moreBottom) {
+      notesPane.classList.toggle("has-scroll-bottom", moreBottom);
+    }
+  }
+  function syncNotebookScrollEdge() {
+    writeNotebookScrollEdge(readNotebookScrollEdge());
   }
   function scheduleNotebookScrollEdge() {
+    if (typeof scheduleCollieLayoutBatch === "function") {
+      scheduleCollieLayoutBatch({ notebookScrollEdge: true });
+      return;
+    }
     if (_npScrollEdgeRAF) return;
     if (typeof requestAnimationFrame === "function") {
       let ran = false;
@@ -54977,63 +55252,95 @@
   }
   function syncNotebookRefSections() {
     const allOpen = isNotebookExpanded();
+    const plansTotal = (notebookData?.plans || []).length;
+    const filesTotal = (notebookData?.artifacts || []).length;
+    const timersTotal = (notebookData?.timers || []).length;
+    const refSig = `${_npDomGen}|${allOpen ? 1 : 0}|${curLang()}|${[...notesFolded].sort().join(",")}|${[...notesRefExpanded].sort().join(",")}|${_npRefExtras.plans}:${_npPlansMoreDoneOnly ? 1 : 0}:${plansTotal}|${_npRefExtras.files}:${filesTotal}|${_npRefExtras.timers}:${timersTotal}|${npSecPlansEl?.hidden ? 1 : 0}`;
+    if (refSig === _lastNpRefSig) return;
+    _lastNpRefSig = refSig;
     for (const [key, sec, moreBtn, total, titleKey, titleDef] of [
-      ["plans", npSecPlansEl, npPlansMoreEl, (notebookData?.plans || []).length, "notes.morePlansTitle", "展开查看全部 {n} 项目标"],
-      ["files", $("#np-sec-files"), $("#np-files-more"), (notebookData?.artifacts || []).length, "notes.moreFilesTitle", "展开查看全部 {n} 个产物"],
-      ["timers", $("#np-sec-timers"), $("#np-timers-more"), (notebookData?.timers || []).length, "notes.moreTimersTitle", "展开查看全部 {n} 条定时"],
+      ["plans", npSecPlansEl, npPlansMoreEl, plansTotal, "notes.morePlansTitle", "展开查看全部 {n} 项目标"],
+      ["files", $("#np-sec-files"), $("#np-files-more"), filesTotal, "notes.moreFilesTitle", "展开查看全部 {n} 个产物"],
+      ["timers", $("#np-sec-timers"), $("#np-timers-more"), timersTotal, "notes.moreTimersTitle", "展开查看全部 {n} 条定时"],
     ]) {
       if (!sec) continue;
       const folded = notesFolded.has(key), refOpen = allOpen || notesRefExpanded.has(key);
-      sec.classList.toggle("is-folded", folded);
-      sec.classList.toggle("is-ref-open", refOpen && !folded);
-      sec.querySelector?.(`[data-np-fold="${key}"]`)?.setAttribute("aria-expanded", folded ? "false" : "true");
+      if (sec.classList.contains("is-folded") !== folded) sec.classList.toggle("is-folded", folded);
+      const wantRefOpen = refOpen && !folded;
+      if (sec.classList.contains("is-ref-open") !== wantRefOpen) sec.classList.toggle("is-ref-open", wantRefOpen);
+      const foldEl = sec.querySelector?.(`[data-np-fold="${key}"]`);
+      const nextAriaExp = folded ? "false" : "true";
+      if (foldEl && foldEl.getAttribute("aria-expanded") !== nextAriaExp) foldEl.setAttribute("aria-expanded", nextAriaExp);
       if (key === "plans") {
         const showTree = !sec.hidden && refOpen && !folded;
-        if (npPlansListEl) npPlansListEl.hidden = showTree;
-        if (npPlansTreeEl) npPlansTreeEl.hidden = !showTree;
+        if (npPlansListEl && npPlansListEl.hidden !== showTree) npPlansListEl.hidden = showTree;
+        if (npPlansTreeEl && npPlansTreeEl.hidden !== !showTree) npPlansTreeEl.hidden = !showTree;
       }
       const rem = _npRefExtras[key] || 0;
       if (moreBtn) {
         const hideMore = allOpen || folded || rem <= 0;
-        moreBtn.hidden = hideMore;
-        moreBtn.tabIndex = hideMore ? -1 : 0;
-        moreBtn.setAttribute("aria-hidden", hideMore ? "true" : "false");
-        moreBtn.setAttribute("aria-expanded", refOpen ? "true" : "false");
+        if (moreBtn.hidden !== hideMore) moreBtn.hidden = hideMore;
+        const nextTab = hideMore ? -1 : 0;
+        if (moreBtn.tabIndex !== nextTab) moreBtn.tabIndex = nextTab;
+        const nextAh = hideMore ? "true" : "false";
+        if (moreBtn.getAttribute("aria-hidden") !== nextAh) moreBtn.setAttribute("aria-hidden", nextAh);
+        const nextAe = refOpen ? "true" : "false";
+        if (moreBtn.getAttribute("aria-expanded") !== nextAe) moreBtn.setAttribute("aria-expanded", nextAe);
         if (!hideMore) {
-          moreBtn.textContent = refOpen
+          const nextTxt = refOpen
             ? tx("notes.shrink", "收起")
             : (key === "plans" && _npPlansMoreDoneOnly ? tx("notes.morePlansDone", "+{n} 已完成", { n: rem }) : `+${rem}`);
-          moreBtn.title = refOpen ? tx("notes.shrink", "收起") : tx(titleKey, titleDef, { n: total });
+          if (moreBtn.textContent !== nextTxt) moreBtn.textContent = nextTxt;
+          const nextTitle = refOpen ? tx("notes.shrink", "收起") : tx(titleKey, titleDef, { n: total });
+          if (moreBtn.title !== nextTitle) moreBtn.title = nextTitle;
         }
       }
       const inertVal = folded || !refOpen;
+      const nextInertAh = inertVal ? "true" : "false";
       for (const el of sec.querySelectorAll?.(".np-fold-more") || []) {
         if ("inert" in el && el.inert !== inertVal) el.inert = inertVal;
-        el.setAttribute?.("aria-hidden", inertVal ? "true" : "false");
+        if (el.getAttribute?.("aria-hidden") !== nextInertAh) el.setAttribute?.("aria-hidden", nextInertAh);
       }
     }
-    syncNotebookScrollEdge();
+    scheduleNotebookScrollEdge();
   }
   function syncNotebookExpanded() {
     if (!notesPane) return;
     const drawer = isNotesDrawerMode(), exp = drawer || !!notesExpanded;
-    notesPane.classList.toggle("is-expanded", exp);
-    notesPane.setAttribute("data-expanded", exp ? "true" : "false");
+    const expSig = `${_npDomGen}|${drawer ? 1 : 0}|${exp ? 1 : 0}|${sidePaneActiveMode}|${_npHasExtraThreads ? 1 : 0}|${_npHasExtraPins ? 1 : 0}|${curLang()}`;
+    if (expSig === _lastNpExpandedSig) {
+      syncNotebookRefSections();
+      return;
+    }
+    _lastNpExpandedSig = expSig;
+    if (notesPane.classList.contains("is-expanded") !== exp) notesPane.classList.toggle("is-expanded", exp);
+    const nextExpAttr = exp ? "true" : "false";
+    if (notesPane.getAttribute("data-expanded") !== nextExpAttr) notesPane.setAttribute("data-expanded", nextExpAttr);
     if (npHeadEl) {
-      npHeadEl.title = drawer ? "" : tx("notes.headTitle", "点击空白处切换紧凑或展开");
-      if (drawer) npHeadEl.removeAttribute?.("title");
+      if (drawer) {
+        if (npHeadEl.hasAttribute?.("title")) npHeadEl.removeAttribute?.("title");
+        else if (npHeadEl.title) npHeadEl.title = "";
+      } else {
+        const headTitle = tx("notes.headTitle", "点击空白处切换紧凑或展开");
+        if (npHeadEl.title !== headTitle) npHeadEl.title = headTitle;
+      }
     }
     if (npExpBtn) {
       if (drawer && document.activeElement === npExpBtn && typeof npExpBtn.blur === "function") npExpBtn.blur();
-      npExpBtn.hidden = drawer;
-      npExpBtn.tabIndex = drawer ? -1 : 0;
-      npExpBtn.setAttribute("aria-hidden", drawer ? "true" : "false");
+      if (npExpBtn.hidden !== drawer) npExpBtn.hidden = drawer;
+      const nextExpTab = drawer ? -1 : 0;
+      if (npExpBtn.tabIndex !== nextExpTab) npExpBtn.tabIndex = nextExpTab;
+      const nextExpAh = drawer ? "true" : "false";
+      if (npExpBtn.getAttribute("aria-hidden") !== nextExpAh) npExpBtn.setAttribute("aria-hidden", nextExpAh);
       if (!drawer) {
         const lbl = exp ? tx("notes.shrink", "收起") : tx("notes.expand", "展开");
-        npExpBtn.innerHTML = exp ? NP_ICON_SHRINK : NP_ICON_EXPAND;
-        npExpBtn.title = lbl;
-        npExpBtn.setAttribute("aria-label", lbl);
-        npExpBtn.setAttribute("aria-pressed", exp ? "true" : "false");
+        if (npExpBtn._npExpIcon !== exp) {
+          npExpBtn._npExpIcon = exp;
+          npExpBtn.innerHTML = exp ? NP_ICON_SHRINK : NP_ICON_EXPAND;
+        }
+        if (npExpBtn.title !== lbl) npExpBtn.title = lbl;
+        if (npExpBtn.getAttribute("aria-label") !== lbl) npExpBtn.setAttribute("aria-label", lbl);
+        if (npExpBtn.getAttribute("aria-pressed") !== nextExpAttr) npExpBtn.setAttribute("aria-pressed", nextExpAttr);
       }
     }
     for (const el of npSecTasksEl?.querySelectorAll?.(".np-fold-more") || []) {
@@ -55045,8 +55352,10 @@
       const pill = $(id);
       if (!pill) continue;
       const hiddenState = !active || exp || pill.hidden;
-      pill.tabIndex = hiddenState ? -1 : 0;
-      pill.setAttribute("aria-hidden", hiddenState ? "true" : "false");
+      const nextPillTab = hiddenState ? -1 : 0;
+      if (pill.tabIndex !== nextPillTab) pill.tabIndex = nextPillTab;
+      const nextPillAh = hiddenState ? "true" : "false";
+      if (pill.getAttribute("aria-hidden") !== nextPillAh) pill.setAttribute("aria-hidden", nextPillAh);
     }
     syncNotebookRefSections();
   }
@@ -55314,6 +55623,7 @@
         }
       }
 
+      if (plansChanged || filesChanged || timersChanged) _npDomGen++;
       if (!opts.skipSyncExpanded) syncNotebookExpanded();
       else syncNotebookRefSections();
     };
@@ -55637,7 +55947,7 @@
       }
     } else if (drawerChanged && typeof renderNotebookPins === "function") renderNotebookPins();
     syncNotebookExpanded();
-    syncNotebookScrollEdge();
+    scheduleNotebookScrollEdge();
     if (hasRightDrawer) syncDrawerBackButtons();
     if (autoRestoreSide && sideCollapsed) {
       setSideCollapsed(false, { skipPersist: true, immediate, fromNotebook: true });
@@ -55667,7 +55977,7 @@
       syncNotebookVisibility({ animateModeSwap: true, skipSwapFlip: true });
     };
     if (shouldTransition) runNotebookTransition(run, { resetScrollTop: true });
-    else { run(); if (npBodyEl) npBodyEl.scrollTop = 0; syncNotebookScrollEdge(); }
+    else { run(); if (npBodyEl) npBodyEl.scrollTop = 0; scheduleNotebookScrollEdge(); }
   }
   let _notesDeferredRenderTimer = 0, _notesIdlePreRenderTimer = 0, _notesIdlePreRenderIdle = 0;
   function clearNotesIdlePreRender() {
@@ -56018,6 +56328,7 @@
   var NOTES_COMPACT_PINS = 3;
   var notesCurPinId = "";
   var _npPinsSig = "";
+  var _npPinsFastRef = null;
   var _npPinJumpTimer = 0;
 
   function pinTimeInfo(iso, grouped) {
@@ -56050,29 +56361,49 @@
     }
   }
   function renderNotebookPins(opts = {}) {
-    const all = activePinned(), total = all.length;
-    const cntEl = $("#np-pins-cnt");
-    if (cntEl) cntEl.textContent = total > 0 ? String(total) : "";
     const isPins = typeof sidePaneActiveMode !== "undefined" && sidePaneActiveMode === "pins";
     const expanded = typeof isNotebookExpanded === "function" ? isNotebookExpanded() : (typeof notesExpanded !== "undefined" && !!notesExpanded);
+    const delSig = typeof pendingChatDeleteSig === "function" ? pendingChatDeleteSig() : "";
+    const localPinSig = typeof pinnedLocal !== "undefined" && pinnedLocal?.size
+      ? [...pinnedLocal].map(([k, v]) => `${k}:${v ? 1 : 0}`).join(",")
+      : "";
+    const lang = curLang(), day = dayBounds();
+    const pinnedRef = sup?.pinned;
+    if (!opts.force && _npPinsFastRef
+      && _npPinsFastRef.pinnedRef === pinnedRef && _npPinsFastRef.len === (Array.isArray(pinnedRef) ? pinnedRef.length : -1)
+      && _npPinsFastRef.localPinSig === localPinSig
+      && _npPinsFastRef.isPins === isPins && _npPinsFastRef.expanded === expanded
+      && _npPinsFastRef.lang === lang && _npPinsFastRef.day === day
+      && _npPinsFastRef.curId === notesCurPinId && _npPinsFastRef.delSig === delSig) {
+      return;
+    }
+    const all = activePinned(), total = all.length;
+    const cntEl = $("#np-pins-cnt");
+    const nextCntText = total > 0 ? String(total) : "";
+    if (cntEl && cntEl.textContent !== nextCntText) cntEl.textContent = nextCntText;
     if (notesCurPinId && !all.some((p) => p.id === notesCurPinId)) notesCurPinId = "";
     const extra = Math.max(0, total - NOTES_COMPACT_PINS);
     if (typeof _npHasExtraPins !== "undefined") _npHasExtraPins = extra > 0;
     const moreEl = $("#np-pins-more");
     if (moreEl) {
       if (extra > 0) {
-        moreEl.textContent = `+${extra}`;
-        moreEl.title = tx("notes.morePinsTitle", "展开查看全部 {n} 条书签", { n: total });
+        const nextMoreTxt = `+${extra}`;
+        if (moreEl.textContent !== nextMoreTxt) moreEl.textContent = nextMoreTxt;
+        const nextMoreTitle = tx("notes.morePinsTitle", "展开查看全部 {n} 条书签", { n: total });
+        if (moreEl.title !== nextMoreTitle) moreEl.title = nextMoreTitle;
       }
       const hideMore = !isPins || expanded || extra <= 0;
-      moreEl.hidden = hideMore;
-      moreEl.tabIndex = hideMore ? -1 : 0;
-      moreEl.setAttribute("aria-hidden", hideMore ? "true" : "false");
+      if (moreEl.hidden !== hideMore) moreEl.hidden = hideMore;
+      const nextTab = hideMore ? -1 : 0;
+      if (moreEl.tabIndex !== nextTab) moreEl.tabIndex = nextTab;
+      const nextAh = hideMore ? "true" : "false";
+      if (moreEl.getAttribute("aria-hidden") !== nextAh) moreEl.setAttribute("aria-hidden", nextAh);
     }
     const listEl = $("#np-pins-list");
     if (!listEl) return;
+    _npPinsFastRef = { pinnedRef, len: Array.isArray(pinnedRef) ? pinnedRef.length : -1, localPinSig, isPins, expanded, lang, day, curId: notesCurPinId, delSig };
     const modeKey = total ? (expanded ? 1 : 0) : 0;
-    const sig = `${curLang()}|${modeKey}|${dayBounds()}|${all.map((p) => `${p.id}|${p.at || ""}|${p.summary || ""}|${p.topic || ""}`).join("\x1e")}`;
+    const sig = `${lang}|${modeKey}|${day}|${all.map((p) => `${p.id}|${p.at || ""}|${p.summary || ""}|${p.topic || ""}`).join("\x1e")}`;
     if (!opts.force && sig === _npPinsSig) {
       syncNotebookPinCurrentMark();
       return;
@@ -56128,6 +56459,7 @@
   })();
   // ───────────────────────────── natural reply-chain thread drawer
   var thPopSig = "";
+  var _lastThPopLayoutSig = "";
   let inactiveThreadsOpen = store.get("notesInactiveThreadsOpen", false) === true;
   function invalidateCollieThreadsMenu(opts) {
     if (!opts?.keepDomSig) thPopSig = "";
@@ -56230,21 +56562,25 @@
     const nbDot = $("#open-notes-dot");
     const nbBtn = $("#open-notes-btn");
     if (tdDot) {
-      tdDot.hidden = !hasAttention;
-      tdDot.classList?.toggle("is-stuck", hasStuck);
-      tdDot.classList?.toggle("is-unread-only", unreadOnly);
+      if (tdDot.hidden !== !hasAttention) tdDot.hidden = !hasAttention;
+      if (tdDot.classList && tdDot.classList.contains("is-stuck") !== hasStuck) tdDot.classList.toggle("is-stuck", hasStuck);
+      if (tdDot.classList && tdDot.classList.contains("is-unread-only") !== unreadOnly) tdDot.classList.toggle("is-unread-only", unreadOnly);
     }
     if (nbDot) {
-      nbDot.hidden = !hasAttention;
-      nbDot.classList?.toggle("is-stuck", hasStuck);
-      nbDot.classList?.toggle("is-unread-only", unreadOnly);
+      if (nbDot.hidden !== !hasAttention) nbDot.hidden = !hasAttention;
+      if (nbDot.classList && nbDot.classList.contains("is-stuck") !== hasStuck) nbDot.classList.toggle("is-stuck", hasStuck);
+      if (nbDot.classList && nbDot.classList.contains("is-unread-only") !== unreadOnly) nbDot.classList.toggle("is-unread-only", unreadOnly);
     }
     if (nbBtn) {
-      nbBtn.classList.toggle("has-stuck", hasStuck);
-      nbBtn.classList.toggle("has-pending", hasPending || hasStuck);
-      nbBtn.classList.toggle("has-unread", _nbTopicUnreadRows > 0);
-      if (total > 0) nbBtn.dataset.pendingCount = String(total);
-      else delete nbBtn.dataset.pendingCount;
+      if (nbBtn.classList.contains("has-stuck") !== hasStuck) nbBtn.classList.toggle("has-stuck", hasStuck);
+      const hasPendOrStuck = hasPending || hasStuck;
+      if (nbBtn.classList.contains("has-pending") !== hasPendOrStuck) nbBtn.classList.toggle("has-pending", hasPendOrStuck);
+      const hasUnread = _nbTopicUnreadRows > 0;
+      if (nbBtn.classList.contains("has-unread") !== hasUnread) nbBtn.classList.toggle("has-unread", hasUnread);
+      if (total > 0) {
+        const nextCnt = String(total);
+        if (nbBtn.dataset.pendingCount !== nextCnt) nbBtn.dataset.pendingCount = nextCnt;
+      } else if ("pendingCount" in nbBtn.dataset) delete nbBtn.dataset.pendingCount;
       const baseLabel = tx("collie.notes", "小本本");
       const nextAria = hasStuck
         ? tx("notes.btnStuckCountAria", "{label}（{n} 项卡住）", { label: baseLabel, n: stuckCount })
@@ -56406,7 +56742,7 @@
     const { allRows, activeRows, inactiveRows, shownActive, shownInactive, nextExpireAt } = collectNotebookTopicRows(now, { topics, workerByName, agentByName, pendingById, routerHealthKey });
     _nextTopicRecentExpireAt = nextExpireAt;
     const thCntEl = $("#np-threads-cnt");
-    if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
+    const nextThCnt = activeRows.length > 0 ? String(activeRows.length) : "";
     const stuckRowsCount = activeRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = activeRows.filter((r) => r.pending).length;
     const unreadRowsCount = activeRows.filter((r) => r.unread).length;
@@ -56414,7 +56750,6 @@
     _nbTopicStuckRows = stuckRowsCount;
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
-    syncNotebookPendingIndicators();
     const rowSigOf = ({ th, ...row }) => [th.rootId, th.title, th.fullTitle, th.topic, th.preview, th.latest, row];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
@@ -56431,6 +56766,8 @@
       shownInactive.map(rowSigOf),
     ]);
     if (sig === thPopSig) {
+      if (thCntEl && thCntEl.textContent !== nextThCnt) thCntEl.textContent = nextThCnt;
+      syncNotebookPendingIndicators();
       syncNotebookExpanded();
       return;
     }
@@ -56438,11 +56775,20 @@
       if (nbRenameState.input && nbRenameState.input.isConnected === false) {
         nbRenameState = null;
       } else {
+        if (thCntEl && thCntEl.textContent !== nextThCnt) thCntEl.textContent = nextThCnt;
+        syncNotebookPendingIndicators();
         syncNotebookExpanded();
         return;
       }
     }
-    const done = thPopSig && sidePaneActiveMode === "threads" && gmNotes();
+    // Only take a FLIP layout snapshot when row count / preview / worker-sub geometry actually changed;
+    // pure badge/dot/active state flips keep identical list height and avoid two forced style recalcs.
+    const layoutSig = `${allRows.length > 0 ? 1 : 0}|${nbColdLoading ? 1 : 0}|${shownActive.length}|${shownInactive.length}|${shownActive.map((r) => `${(r.hasBlockedWorker || r.pending) && r.th?.preview ? 1 : 0}:${r.activeWorkers?.length ? 1 : 0}`).join(",")}`;
+    const geometryChanged = !!thPopSig && layoutSig !== _lastThPopLayoutSig;
+    const done = geometryChanged && sidePaneActiveMode === "threads" && gmNotes();
+    _lastThPopLayoutSig = layoutSig;
+    if (thCntEl && thCntEl.textContent !== nextThCnt) thCntEl.textContent = nextThCnt;
+    syncNotebookPendingIndicators();
     thPopSig = sig;
     if (!allRows.length) {
       _npHasExtraThreads = false;
@@ -56452,6 +56798,7 @@
       thPopList.innerHTML = (nbColdLoading
         ? '<div class="np-skel-row" aria-hidden="true"><span class="np-skel-bar" style="--skel-w:74%"></span></div>'
         : `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`) + earlierBtnHtml;
+      _npDomGen++;
       syncNotebookExpanded();
       if (done) done();
       return;
@@ -56607,6 +56954,7 @@
         ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
         : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
+    _npDomGen++;
     syncNotebookExpanded();
     if (done) done();
   }
@@ -56659,7 +57007,7 @@
         });
       } else {
         mutate();
-        if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+        if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
       }
       return;
     }

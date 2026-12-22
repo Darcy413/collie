@@ -263,7 +263,7 @@
       np.classList.add("attn");
       np.classList.remove("unread");
       setText(np, "");
-      if (np.title !== "") { np.title = ""; np.removeAttribute("aria-label"); }
+      if (np.title !== "") { np.title = ""; np.removeAttribute?.("aria-label"); }
     }
     const railCollieDot = $("#rail-collie-dot");
     if (railCollieDot) railCollieDot.hidden = !(totalPending > 0 || unreadCount > 0);
@@ -272,9 +272,12 @@
   function syncSideActive(opts = {}) {
     const syncNavAct = (el, on) => {
       if (!el) return;
-      el.classList.toggle("active", on);
-      if (on) el.setAttribute("aria-current", "page");
-      else el.removeAttribute("aria-current");
+      if (el.classList?.contains?.("active") !== on) el.classList?.toggle?.("active", on);
+      if (on) {
+        if (el.getAttribute?.("aria-current") !== "page") el.setAttribute?.("aria-current", "page");
+      } else if (!el.hasAttribute || el.hasAttribute("aria-current")) {
+        el.removeAttribute?.("aria-current");
+      }
     };
     syncNavAct($("#nav-collie"), view === "collie");
     syncNavAct($("#nav-auto"), view === "auto");
@@ -680,15 +683,16 @@
     const hasAutoSub = !!autoSub.text;
     if (autoSubEl) {
       setText(autoSubEl, autoSub.text);
-      autoSubEl.hidden = !hasAutoSub;
+      if (autoSubEl.hidden !== !hasAutoSub) autoSubEl.hidden = !hasAutoSub;
       const subTitle = hasAutoSub ? autoSub.title : "";
       if (autoSubEl.title !== subTitle) autoSubEl.title = subTitle;
-      autoSubEl.classList.toggle("is-err", !!autoSub.err);
-      autoSubEl.classList.toggle("is-queued", !!autoSub.queued);
-      autoSubEl.classList.remove("follow");
+      const isErr = !!autoSub.err, isQueued = !!autoSub.queued;
+      if (autoSubEl.classList.contains("is-err") !== isErr) autoSubEl.classList.toggle("is-err", isErr);
+      if (autoSubEl.classList.contains("is-queued") !== isQueued) autoSubEl.classList.toggle("is-queued", isQueued);
+      if (autoSubEl.classList.contains("follow")) autoSubEl.classList.remove("follow");
     }
     const autoRightEl = autoSubEl?.closest?.(".nav-auto-right") || $(".nav-auto-right");
-    if (autoRightEl) autoRightEl.hidden = !hasAutoSub;
+    if (autoRightEl && autoRightEl.hidden !== !hasAutoSub) autoRightEl.hidden = !hasAutoSub;
     const autoTip = autoSub.title || tx("side.autoTitle", "自动化 · 接入与定时");
     for (const el of [$("#nav-auto"), $("#rail-auto")]) {
       if (el && el.title !== autoTip) el.title = autoTip;
@@ -699,15 +703,15 @@
     // Keep #nav-int-err hidden: error count lives once in #nav-auto-sub to avoid duplicate digits (#t23443).
     const nie = $("#nav-int-err");
     if (nie) {
-      nie.hidden = true;
+      if (!nie.hidden) nie.hidden = true;
       setText(nie, "");
       if (nie.title) nie.title = "";
     }
     const hasAutoDot = intErr > 0 || (sup.queued || 0) > 0;
     const navAutoDot = $("#nav-auto-dot");
-    if (navAutoDot) navAutoDot.hidden = !hasAutoDot;
+    if (navAutoDot && navAutoDot.hidden !== !hasAutoDot) navAutoDot.hidden = !hasAutoDot;
     const railAutoDot = $("#rail-auto-dot");
-    if (railAutoDot) railAutoDot.hidden = !hasAutoDot;
+    if (railAutoDot && railAutoDot.hidden !== !hasAutoDot) railAutoDot.hidden = !hasAutoDot;
     const peerPending = Number(sup.peers_summary?.pending_incoming) || 0;
     const peerActive = Number(sup.peers_summary?.active) || 0;
     const peerTip = peerPending > 0 ? tx("side.palsTipReq", "狗友 · {n} 条狗友申请", { n: peerPending }) : peerActive > 0 ? tx("side.palsTipOnline", "狗友 · {n} 位在线", { n: peerActive }) : tx("side.pals", "狗友");
@@ -715,17 +719,17 @@
       if (el && el.title !== peerTip) el.title = peerTip;
     }
     const navPeersDot = $("#nav-peers-dot");
-    if (navPeersDot) navPeersDot.hidden = !(peerPending > 0);
+    if (navPeersDot && navPeersDot.hidden !== !(peerPending > 0)) navPeersDot.hidden = !(peerPending > 0);
     const railPeersDot = $("#rail-peers-dot");
-    if (railPeersDot) railPeersDot.hidden = !(peerPending > 0);
+    if (railPeersDot && railPeersDot.hidden !== !(peerPending > 0)) railPeersDot.hidden = !(peerPending > 0);
     // Keep #nav-queue hidden: queued count replaces #nav-auto-sub in place (#t17505).
     const navQueue = $("#nav-queue");
     if (navQueue) {
-      navQueue.hidden = true;
+      if (!navQueue.hidden) navQueue.hidden = true;
       setText(navQueue, "");
     }
     const navAutoPills = nie?.closest?.(".nav-auto-pills") || navQueue?.closest?.(".nav-auto-pills") || $(".nav-auto-pills");
-    if (navAutoPills) navAutoPills.hidden = true;
+    if (navAutoPills && !navAutoPills.hidden) navAutoPills.hidden = true;
     if (typeof renderSidePluginPages === "function") renderSidePluginPages();
     if (typeof renderHubSwitcher === "function") renderHubSwitcher();
     syncSideActive({ skipBadge: true });
@@ -2004,7 +2008,7 @@
   let pendingJumpEntry = null;
 
   var _collieLayoutRAF = 0;
-  var _collieLayoutPending = { topHeight: false, unreadAnchor: null, focusInput: false };
+  var _collieLayoutPending = { topHeight: false, unreadAnchor: null, focusInput: false, notebookScrollEdge: false };
   function cancelCollieLayoutBatch() {
     if (_collieLayoutRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(_collieLayoutRAF);
@@ -2013,15 +2017,18 @@
     _collieLayoutPending.topHeight = false;
     _collieLayoutPending.unreadAnchor = null;
     _collieLayoutPending.focusInput = false;
+    _collieLayoutPending.notebookScrollEdge = false;
   }
   function flushCollieLayoutBatch() {
     const needTopH = _collieLayoutPending.topHeight;
     const pendingAnchor = _collieLayoutPending.unreadAnchor;
     const anchorJob = pendingAnchor?.seq === ScrollController.progSeq ? pendingAnchor : null;
     const needFocus = _collieLayoutPending.focusInput;
+    const needNpEdge = _collieLayoutPending.notebookScrollEdge;
     _collieLayoutPending.topHeight = false;
     _collieLayoutPending.unreadAnchor = null;
     _collieLayoutPending.focusInput = false;
+    _collieLayoutPending.notebookScrollEdge = false;
 
     // ── READ PHASE: gather all layout metrics before any DOM write ──
     let topH = 0;
@@ -2045,10 +2052,14 @@
         sepRect: (sepEl && firstEl && typeof sepEl.getBoundingClientRect === "function") ? sepEl.getBoundingClientRect() : null,
       };
     }
+    const npEdgeMore = needNpEdge && typeof readNotebookScrollEdge === "function" ? readNotebookScrollEdge() : null;
 
     // ── WRITE PHASE: apply style & scroll updates without interleaved reads ──
     if (needTopH && topH > 0 && typeof syncCollieTopHeight === "function") {
       syncCollieTopHeight(topH);
+    }
+    if (npEdgeMore !== null && typeof writeNotebookScrollEdge === "function") {
+      writeNotebookScrollEdge(npEdgeMore);
     }
     if (anchorJob?.seq === ScrollController.progSeq && view === "collie" && typeof applySuperUnreadAnchorScrollNow === "function") {
       applySuperUnreadAnchorScrollNow(anchorJob.scroller, anchorJob.box, anchorJob.allEntries, anchorJob.forceBottom, preRead);
@@ -2077,6 +2088,7 @@
     if (job.topHeight) _collieLayoutPending.topHeight = true;
     if (job.unreadAnchor) _collieLayoutPending.unreadAnchor = { ...job.unreadAnchor, seq: ScrollController.progSeq };
     if (job.focusInput) _collieLayoutPending.focusInput = true;
+    if (job.notebookScrollEdge) _collieLayoutPending.notebookScrollEdge = true;
     if (typeof requestAnimationFrame === "function") {
       if (!_collieLayoutRAF) {
         let fired = false;

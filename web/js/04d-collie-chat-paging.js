@@ -356,17 +356,21 @@
     if (!latestId) return;
     if (entryIdNum(latestId) <= entryIdNum(readCursorId) && entryIdNum(latestId) <= entryIdNum(serverReadCursorId)) return;
     const sc = $("#super-thread")?.parentElement;
-    if (!sc || sc.clientHeight <= 0) return;
-    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    const hasPreDist = typeof opts?.dist === "number";
+    if (!hasPreDist && (!sc || sc.clientHeight <= 0)) return;
+    const dist = hasPreDist ? opts.dist : (sc.scrollHeight - sc.scrollTop - sc.clientHeight);
     if (dist > AT_BOTTOM_PX && (!opts?.allowVisibleTail || !isCollieInVisibleTailReadZone(sc))) return;
     commitChatRead(latestId, opts);
-    updateSuperJump();
+    if (!opts?.skipJump) updateSuperJump(hasPreDist ? { dist } : undefined);
   }
   let olderGuardUntil = 0, collieScrollDir = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
     if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
-    if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
+    if (_hasAnyTopicUnread) {
+      if (collieScrolling || collieTouchActive) scheduleTopicReadSync({ fromUserScroll: true });
+      else syncTopicReadFromMainViewport({ fromUserScroll: true });
+    }
     if (activeThreadRoot) return;
     if (skippedUnreadReturn) {
       if (!skippedUnreadReturn.returning && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
@@ -1708,7 +1712,10 @@
     }
     captureViewScroll("collie", null, navCur);
     updateSuperJump();
-    if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
+    if (_hasAnyTopicUnread) {
+      if (collieScrolling || collieTouchActive) scheduleTopicReadSync({ fromUserScroll: true });
+      else syncTopicReadFromMainViewport({ fromUserScroll: true });
+    }
     if (isCanceled()) return;
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);

@@ -47,7 +47,7 @@
     const CLAIM_WAIT_MS = 140, PROBE_WAIT_MS = 1000, WATCH_MS = 1000;
     const LOCK_SILENT_MS = 22000, FALLBACK_SILENT_MS = 4000;
     const HANDOVER_GRACE_MS = 2500, FORCE_DEBOUNCE_MS = 1000;
-    const SLIM_SUPER_RE = /"(?:entries|topics|threads|ended_worker_index)_unchanged"\s*:\s*true|"topics_patch"\s*:/;
+    const SLIM_SUPER_RE = /"(?:pinned|workers|entries|topics|threads|ended_worker_index)_unchanged"\s*:\s*true|"(?:topics|workers)_patch"\s*:/;
 
     let closed = false, leader = false, stealing = false;
     let mode = hasWebLocks() ? "locks" : "heartbeat";

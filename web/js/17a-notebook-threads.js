@@ -1,5 +1,6 @@
   // ───────────────────────────── natural reply-chain thread drawer
   var thPopSig = "";
+  var _lastThPopLayoutSig = "";
   let inactiveThreadsOpen = store.get("notesInactiveThreadsOpen", false) === true;
   function invalidateCollieThreadsMenu(opts) {
     if (!opts?.keepDomSig) thPopSig = "";
@@ -102,21 +103,25 @@
     const nbDot = $("#open-notes-dot");
     const nbBtn = $("#open-notes-btn");
     if (tdDot) {
-      tdDot.hidden = !hasAttention;
-      tdDot.classList?.toggle("is-stuck", hasStuck);
-      tdDot.classList?.toggle("is-unread-only", unreadOnly);
+      if (tdDot.hidden !== !hasAttention) tdDot.hidden = !hasAttention;
+      if (tdDot.classList && tdDot.classList.contains("is-stuck") !== hasStuck) tdDot.classList.toggle("is-stuck", hasStuck);
+      if (tdDot.classList && tdDot.classList.contains("is-unread-only") !== unreadOnly) tdDot.classList.toggle("is-unread-only", unreadOnly);
     }
     if (nbDot) {
-      nbDot.hidden = !hasAttention;
-      nbDot.classList?.toggle("is-stuck", hasStuck);
-      nbDot.classList?.toggle("is-unread-only", unreadOnly);
+      if (nbDot.hidden !== !hasAttention) nbDot.hidden = !hasAttention;
+      if (nbDot.classList && nbDot.classList.contains("is-stuck") !== hasStuck) nbDot.classList.toggle("is-stuck", hasStuck);
+      if (nbDot.classList && nbDot.classList.contains("is-unread-only") !== unreadOnly) nbDot.classList.toggle("is-unread-only", unreadOnly);
     }
     if (nbBtn) {
-      nbBtn.classList.toggle("has-stuck", hasStuck);
-      nbBtn.classList.toggle("has-pending", hasPending || hasStuck);
-      nbBtn.classList.toggle("has-unread", _nbTopicUnreadRows > 0);
-      if (total > 0) nbBtn.dataset.pendingCount = String(total);
-      else delete nbBtn.dataset.pendingCount;
+      if (nbBtn.classList.contains("has-stuck") !== hasStuck) nbBtn.classList.toggle("has-stuck", hasStuck);
+      const hasPendOrStuck = hasPending || hasStuck;
+      if (nbBtn.classList.contains("has-pending") !== hasPendOrStuck) nbBtn.classList.toggle("has-pending", hasPendOrStuck);
+      const hasUnread = _nbTopicUnreadRows > 0;
+      if (nbBtn.classList.contains("has-unread") !== hasUnread) nbBtn.classList.toggle("has-unread", hasUnread);
+      if (total > 0) {
+        const nextCnt = String(total);
+        if (nbBtn.dataset.pendingCount !== nextCnt) nbBtn.dataset.pendingCount = nextCnt;
+      } else if ("pendingCount" in nbBtn.dataset) delete nbBtn.dataset.pendingCount;
       const baseLabel = tx("collie.notes", "小本本");
       const nextAria = hasStuck
         ? tx("notes.btnStuckCountAria", "{label}（{n} 项卡住）", { label: baseLabel, n: stuckCount })
@@ -278,7 +283,7 @@
     const { allRows, activeRows, inactiveRows, shownActive, shownInactive, nextExpireAt } = collectNotebookTopicRows(now, { topics, workerByName, agentByName, pendingById, routerHealthKey });
     _nextTopicRecentExpireAt = nextExpireAt;
     const thCntEl = $("#np-threads-cnt");
-    if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
+    const nextThCnt = activeRows.length > 0 ? String(activeRows.length) : "";
     const stuckRowsCount = activeRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = activeRows.filter((r) => r.pending).length;
     const unreadRowsCount = activeRows.filter((r) => r.unread).length;
@@ -286,7 +291,6 @@
     _nbTopicStuckRows = stuckRowsCount;
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
-    syncNotebookPendingIndicators();
     const rowSigOf = ({ th, ...row }) => [th.rootId, th.title, th.fullTitle, th.topic, th.preview, th.latest, row];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
@@ -303,6 +307,8 @@
       shownInactive.map(rowSigOf),
     ]);
     if (sig === thPopSig) {
+      if (thCntEl && thCntEl.textContent !== nextThCnt) thCntEl.textContent = nextThCnt;
+      syncNotebookPendingIndicators();
       syncNotebookExpanded();
       return;
     }
@@ -310,11 +316,20 @@
       if (nbRenameState.input && nbRenameState.input.isConnected === false) {
         nbRenameState = null;
       } else {
+        if (thCntEl && thCntEl.textContent !== nextThCnt) thCntEl.textContent = nextThCnt;
+        syncNotebookPendingIndicators();
         syncNotebookExpanded();
         return;
       }
     }
-    const done = thPopSig && sidePaneActiveMode === "threads" && gmNotes();
+    // Only take a FLIP layout snapshot when row count / preview / worker-sub geometry actually changed;
+    // pure badge/dot/active state flips keep identical list height and avoid two forced style recalcs.
+    const layoutSig = `${allRows.length > 0 ? 1 : 0}|${nbColdLoading ? 1 : 0}|${shownActive.length}|${shownInactive.length}|${shownActive.map((r) => `${(r.hasBlockedWorker || r.pending) && r.th?.preview ? 1 : 0}:${r.activeWorkers?.length ? 1 : 0}`).join(",")}`;
+    const geometryChanged = !!thPopSig && layoutSig !== _lastThPopLayoutSig;
+    const done = geometryChanged && sidePaneActiveMode === "threads" && gmNotes();
+    _lastThPopLayoutSig = layoutSig;
+    if (thCntEl && thCntEl.textContent !== nextThCnt) thCntEl.textContent = nextThCnt;
+    syncNotebookPendingIndicators();
     thPopSig = sig;
     if (!allRows.length) {
       _npHasExtraThreads = false;
@@ -324,6 +339,7 @@
       thPopList.innerHTML = (nbColdLoading
         ? '<div class="np-skel-row" aria-hidden="true"><span class="np-skel-bar" style="--skel-w:74%"></span></div>'
         : `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`) + earlierBtnHtml;
+      _npDomGen++;
       syncNotebookExpanded();
       if (done) done();
       return;
@@ -479,6 +495,7 @@
         ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
         : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
+    _npDomGen++;
     syncNotebookExpanded();
     if (done) done();
   }
@@ -531,7 +548,7 @@
         });
       } else {
         mutate();
-        if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+        if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
       }
       return;
     }

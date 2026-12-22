@@ -2,6 +2,7 @@
   var NOTES_COMPACT_PINS = 3;
   var notesCurPinId = "";
   var _npPinsSig = "";
+  var _npPinsFastRef = null;
   var _npPinJumpTimer = 0;
 
   function pinTimeInfo(iso, grouped) {
@@ -34,29 +35,49 @@
     }
   }
   function renderNotebookPins(opts = {}) {
-    const all = activePinned(), total = all.length;
-    const cntEl = $("#np-pins-cnt");
-    if (cntEl) cntEl.textContent = total > 0 ? String(total) : "";
     const isPins = typeof sidePaneActiveMode !== "undefined" && sidePaneActiveMode === "pins";
     const expanded = typeof isNotebookExpanded === "function" ? isNotebookExpanded() : (typeof notesExpanded !== "undefined" && !!notesExpanded);
+    const delSig = typeof pendingChatDeleteSig === "function" ? pendingChatDeleteSig() : "";
+    const localPinSig = typeof pinnedLocal !== "undefined" && pinnedLocal?.size
+      ? [...pinnedLocal].map(([k, v]) => `${k}:${v ? 1 : 0}`).join(",")
+      : "";
+    const lang = curLang(), day = dayBounds();
+    const pinnedRef = sup?.pinned;
+    if (!opts.force && _npPinsFastRef
+      && _npPinsFastRef.pinnedRef === pinnedRef && _npPinsFastRef.len === (Array.isArray(pinnedRef) ? pinnedRef.length : -1)
+      && _npPinsFastRef.localPinSig === localPinSig
+      && _npPinsFastRef.isPins === isPins && _npPinsFastRef.expanded === expanded
+      && _npPinsFastRef.lang === lang && _npPinsFastRef.day === day
+      && _npPinsFastRef.curId === notesCurPinId && _npPinsFastRef.delSig === delSig) {
+      return;
+    }
+    const all = activePinned(), total = all.length;
+    const cntEl = $("#np-pins-cnt");
+    const nextCntText = total > 0 ? String(total) : "";
+    if (cntEl && cntEl.textContent !== nextCntText) cntEl.textContent = nextCntText;
     if (notesCurPinId && !all.some((p) => p.id === notesCurPinId)) notesCurPinId = "";
     const extra = Math.max(0, total - NOTES_COMPACT_PINS);
     if (typeof _npHasExtraPins !== "undefined") _npHasExtraPins = extra > 0;
     const moreEl = $("#np-pins-more");
     if (moreEl) {
       if (extra > 0) {
-        moreEl.textContent = `+${extra}`;
-        moreEl.title = tx("notes.morePinsTitle", "展开查看全部 {n} 条书签", { n: total });
+        const nextMoreTxt = `+${extra}`;
+        if (moreEl.textContent !== nextMoreTxt) moreEl.textContent = nextMoreTxt;
+        const nextMoreTitle = tx("notes.morePinsTitle", "展开查看全部 {n} 条书签", { n: total });
+        if (moreEl.title !== nextMoreTitle) moreEl.title = nextMoreTitle;
       }
       const hideMore = !isPins || expanded || extra <= 0;
-      moreEl.hidden = hideMore;
-      moreEl.tabIndex = hideMore ? -1 : 0;
-      moreEl.setAttribute("aria-hidden", hideMore ? "true" : "false");
+      if (moreEl.hidden !== hideMore) moreEl.hidden = hideMore;
+      const nextTab = hideMore ? -1 : 0;
+      if (moreEl.tabIndex !== nextTab) moreEl.tabIndex = nextTab;
+      const nextAh = hideMore ? "true" : "false";
+      if (moreEl.getAttribute("aria-hidden") !== nextAh) moreEl.setAttribute("aria-hidden", nextAh);
     }
     const listEl = $("#np-pins-list");
     if (!listEl) return;
+    _npPinsFastRef = { pinnedRef, len: Array.isArray(pinnedRef) ? pinnedRef.length : -1, localPinSig, isPins, expanded, lang, day, curId: notesCurPinId, delSig };
     const modeKey = total ? (expanded ? 1 : 0) : 0;
-    const sig = `${curLang()}|${modeKey}|${dayBounds()}|${all.map((p) => `${p.id}|${p.at || ""}|${p.summary || ""}|${p.topic || ""}`).join("\x1e")}`;
+    const sig = `${lang}|${modeKey}|${day}|${all.map((p) => `${p.id}|${p.at || ""}|${p.summary || ""}|${p.topic || ""}`).join("\x1e")}`;
     if (!opts.force && sig === _npPinsSig) {
       syncNotebookPinCurrentMark();
       return;

@@ -1288,9 +1288,11 @@
     const liveWillFlip = !sideScrollHydrating && liveChanged && !!liveBox._kR && !liveBox.hidden;
     const recentStructWillFlip = !sideScrollHydrating && recentChanged && !!recentBox._kR && (recentGroupOpen || recentFindOpen) && listKeysChanged(recentBox, recentSpecs);
     if (shouldOpenLiveGroup) liveGroup.open = true;
-    const grpB = (!sideScrollHydrating && (liveWillFlip || wasHid))
+    const sidePanelHidden = !!$(".app")?.classList?.contains?.("side-collapsed")
+      && !$(".app")?.classList?.contains?.("side-open");
+    const grpB = (!sideScrollHydrating && !sidePanelHidden && (liveWillFlip || wasHid))
       ? gmSnap([recGrp, $("#shell-group")])
-      : recentStructWillFlip
+      : (!sidePanelHidden && recentStructWillFlip)
         ? gmSnap([$("#shell-group")])
         : new Map();
 

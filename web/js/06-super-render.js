@@ -2303,6 +2303,13 @@
     return null;
   }
 
+  function readSuperScrollerMetrics(sc) {
+    const ch = sc ? sc.clientHeight : 0;
+    const st = sc ? sc.scrollTop : 0;
+    const dist = ch > 0 ? (sc.scrollHeight - st - ch) : 0;
+    return { ch, st, dist, nearBottom: !sc || ch <= 0 || dist <= AT_BOTTOM_PX };
+  }
+
   function renderSuper(opts) {
     ingestEntryFileMeta(sup?.entries);
     const force = opts === true || !!opts?.force;
@@ -2334,7 +2341,8 @@
     const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
       && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && !scrollLock && view === "collie";
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock && !shouldApplyUnreadAnchor;
-    const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
+    const pre = readSuperScrollerMetrics(scroller);
+    const distBefore = needDistRead ? pre.dist : 0;
     const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom
       : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX || ScrollController.isAtTrackedBottom(scroller));
     if (forceBottom) {
@@ -2363,7 +2371,7 @@
         || ScrollController.captureReadingAnchor(scroller);
       return liveAnchor;
     };
-    const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
+    const prevScrollTop = needLiveAnchor ? pre.st : 0;
     const wasWorking = !wk.hidden && !wk.classList?.contains?.("is-ack-leaving");
     const wasSilentAck = !wk.hidden && !!wk.classList?.contains?.("is-ack-flash");
     const prevBusy = wasWorking ? (wk.querySelector?.(".wk-t")?.textContent ?? wk.textContent) : "";
@@ -2386,7 +2394,7 @@
       && !(collieInitialAnchor?.mode === "unread")
       && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom);
     const canWkEnterFlip = (wasWkHidden || wasWkCollapsing) && allowWkFlipBase && !drawerFreezeMain
-      && (forceBottom ? isCollieNearBottom(scroller) : atBottom);
+      && (forceBottom ? pre.nearBottom : atBottom);
     const canWkExitFlip = !wasWkHidden && allowWkFlipBase;
     let wkEnterSnap = null;
     let wkExitSnap = null;
@@ -2430,7 +2438,7 @@
     const routerAuthErr = !onbActiveNow ? routerAuthNoticeError(r) : null;
     const routerRegionErr = !onbActiveNow && !routerAuthErr ? routerRegionNoticeError(r) : null;
     const willAnchorAtUnread = shouldApplyUnreadAnchor && !!sessionUnreadMarkerId;
-    const mainAtBottomForMsg = !anchorWin && !willAnchorAtUnread && (forceBottom || shouldApplyUnreadAnchor || initialBottomLock || stickBottomLock || (scroller ? isCollieNearBottom(scroller) : true));
+    const mainAtBottomForMsg = !anchorWin && !willAnchorAtUnread && (forceBottom || shouldApplyUnreadAnchor || initialBottomLock || stickBottomLock || pre.nearBottom);
     lastMsgNearBottom = mainAtBottomForMsg;
     const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !anchorWin);
     const msgCtx = computeMsgStateContext(allEntries, {
@@ -2473,7 +2481,7 @@
         if (!busyChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
           if (activeThreadRoot) syncThreadDrawer();
-          updateSuperJump();
+          updateSuperJump(pre.ch > 0 ? { dist: pre.dist } : undefined);
           return;
         }
         syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
@@ -2515,9 +2523,9 @@
       }
       _inRenderSuper = prevInRenderSuper;
       if (!prevInRenderSuper) syncCollieInlineFocus();
-      if (!isEmptyChat && !(shouldApplyUnreadAnchor && !unreadAnchorApplied)) {
-        syncTopicReadFromMainViewport({ threadInfo: knownThreadInfo, entries: knownEntries, allowDwellArm: true, skipRender: true });
-      }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
+      if (!isEmptyChat && !(shouldApplyUnreadAnchor && !unreadAnchorApplied) && (_hasAnyTopicUnread || _topicDwellTimers.size)) {
+        scheduleTopicReadSync({ allowDwellArm: true });
+      }
     }
   }

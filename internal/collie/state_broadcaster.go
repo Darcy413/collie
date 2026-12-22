@@ -449,10 +449,78 @@ func endedWorkerIndexEqual(a, b []EndedWorkerIndexEntry) bool {
 }
 
 type superSectionHashes struct {
+	pinned      string
+	workers     string
 	entries     string
 	topics      string
 	threads     string
 	endedWorker string
+}
+
+type superWorkerEntry struct {
+	name string
+	hash string
+	raw  []byte
+}
+
+type superWorkerKey struct {
+	name string
+	hash string
+}
+
+func snapshotWorkerKeys(entries []superWorkerEntry) []superWorkerKey {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]superWorkerKey, len(entries))
+	for i, e := range entries {
+		out[i] = superWorkerKey{name: e.name, hash: e.hash}
+	}
+	return out
+}
+
+// buildWorkersPatchJSON returns a compact JSON array containing only the
+// changed worker objects when worker list structure (count, order, and name
+// per slot) is unchanged — e.g. 1–4 active workers updating status, note, or
+// report while historical/idle workers remain untouched.
+func buildWorkersPatchJSON(cur []superWorkerEntry, prev []superWorkerKey) ([]byte, bool) {
+	if len(cur) < 2 || len(cur) != len(prev) {
+		return nil, false
+	}
+	maxPatch := min(4, len(cur)/2)
+	if maxPatch < 1 {
+		maxPatch = 1
+	}
+	var changedIdx [4]int
+	nChanged := 0
+	size := 2 // '[' + ']'
+	for i := range cur {
+		if cur[i].name == "" || cur[i].name != prev[i].name {
+			return nil, false
+		}
+		if cur[i].hash == prev[i].hash {
+			continue
+		}
+		if nChanged >= maxPatch {
+			return nil, false
+		}
+		changedIdx[nChanged] = i
+		nChanged++
+		size += len(cur[i].raw) + 1
+	}
+	if nChanged == 0 {
+		return nil, false
+	}
+	buf := make([]byte, 0, size)
+	buf = append(buf, '[')
+	for k := 0; k < nChanged; k++ {
+		if k > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, cur[changedIdx[k]].raw...)
+	}
+	buf = append(buf, ']')
+	return buf, true
 }
 
 type superTopicEntry struct {
@@ -526,16 +594,19 @@ func buildTopicsPatchJSON(cur []superTopicEntry, prev []superTopicKey) ([]byte, 
 }
 
 type superMarshaledPayload struct {
-	fullJSON     []byte
-	fullETag     string
-	baseJSON     []byte
-	slimJSON     []byte
-	entriesRaw   []byte
-	topicsRaw    []byte
-	topicEntries []superTopicEntry
-	threadsRaw   []byte
-	endedRaw     []byte
-	hashes       superSectionHashes
+	fullJSON      []byte
+	fullETag      string
+	baseJSON      []byte
+	slimJSON      []byte
+	pinnedRaw     []byte
+	workersRaw    []byte
+	workerEntries []superWorkerEntry
+	entriesRaw    []byte
+	topicsRaw     []byte
+	topicEntries  []superTopicEntry
+	threadsRaw    []byte
+	endedRaw      []byte
+	hashes        superSectionHashes
 }
 
 func superSectionHash(raw []byte) string {
@@ -722,20 +793,27 @@ func compactColdSuperThreads(
 }
 
 // marshalSuperViewWithSlim serializes sv in a single json.Marshal pass for all
-// non-heavy fields and splices or omits Entries, Topics, Threads, and
-// EndedWorkerIndex in O(1). fullJSON is byte-for-byte identical to
-// json.Marshal(sv) so ETag matches GET /api/super.
+// non-heavy fields and splices or omits Pinned, Workers, Entries, Topics,
+// Threads, and EndedWorkerIndex in O(1). fullJSON is byte-for-byte identical
+// to json.Marshal(sv) so ETag matches GET /api/super.
 func marshalSuperViewWithSlim(
 	sv superView,
 	prevIdx []EndedWorkerIndexEntry,
 	prevIdxJSON []byte,
 	prevIdxHash string,
 ) (res superMarshaledPayload, idx []EndedWorkerIndexEntry, idxJSON []byte, idxHash string, err error) {
+	pinned := sv.Pinned
+	workers := sv.Workers
 	entries := sv.Entries
 	topics := sv.Topics
 	threads := sv.Threads
 	idx = sv.EndedWorkerIndex
 
+	sv.Pinned = nil
+	sv.PinnedUnchanged = false
+	sv.Workers = nil
+	sv.WorkersUnchanged = false
+	sv.WorkersPatch = nil
 	sv.Entries = nil
 	sv.EntriesUnchanged = false
 	sv.Topics = nil
@@ -750,8 +828,10 @@ func marshalSuperViewWithSlim(
 	if err != nil {
 		return superMarshaledPayload{}, nil, nil, "", err
 	}
-	const entriesNullSuffix = `,"entries":null}`
-	if !bytes.HasSuffix(rawBaseJSON, []byte(entriesNullSuffix)) {
+	const tailNullSuffix = `,"pinned":null,"workers":null,"entries":null}`
+	if !bytes.HasSuffix(rawBaseJSON, []byte(tailNullSuffix)) {
+		sv.Pinned = pinned
+		sv.Workers = workers
 		sv.Entries = entries
 		sv.Topics = topics
 		sv.Threads = threads
@@ -763,10 +843,62 @@ func marshalSuperViewWithSlim(
 		res = superMarshaledPayload{fullJSON: full, baseJSON: full, slimJSON: full}
 		return res, nil, nil, "", nil
 	}
-	basePrefix := rawBaseJSON[:len(rawBaseJSON)-len(entriesNullSuffix)]
+	basePrefix := rawBaseJSON[:len(rawBaseJSON)-len(tailNullSuffix)]
 	baseJSON := make([]byte, len(basePrefix)+1)
 	copy(baseJSON, basePrefix)
 	baseJSON[len(basePrefix)] = '}'
+
+	var pinnedJSON []byte
+	var pinnedHash string
+	if len(pinned) > 0 {
+		pinnedJSON, err = json.Marshal(pinned)
+		if err != nil {
+			return superMarshaledPayload{}, nil, nil, "", err
+		}
+		pinnedHash = superSectionHash(pinnedJSON)
+	} else if pinned != nil {
+		pinnedJSON = []byte("[]")
+	} else {
+		pinnedJSON = []byte("null")
+	}
+
+	var workersJSON []byte
+	var workerEntries []superWorkerEntry
+	var workersHash string
+	if len(workers) > 0 {
+		workerEntries = make([]superWorkerEntry, len(workers))
+		totalLen := 2 // '[' + ']'
+		for i := range workers {
+			raw, mErr := json.Marshal(workers[i])
+			if mErr != nil {
+				return superMarshaledPayload{}, nil, nil, "", mErr
+			}
+			wName := ""
+			if workers[i] != nil {
+				wName = workers[i].Name
+			}
+			workerEntries[i] = superWorkerEntry{
+				name: wName,
+				hash: superSectionHash(raw),
+				raw:  raw,
+			}
+			totalLen += len(raw) + 1
+		}
+		workersJSON = make([]byte, 0, totalLen)
+		workersJSON = append(workersJSON, '[')
+		for i := range workerEntries {
+			if i > 0 {
+				workersJSON = append(workersJSON, ',')
+			}
+			workersJSON = append(workersJSON, workerEntries[i].raw...)
+		}
+		workersJSON = append(workersJSON, ']')
+		workersHash = superSectionHash(workersJSON)
+	} else if workers != nil {
+		workersJSON = []byte("[]")
+	} else {
+		workersJSON = []byte("null")
+	}
 
 	var entriesJSON []byte
 	var entriesHash string
@@ -839,6 +971,10 @@ func marshalSuperViewWithSlim(
 	}
 
 	const (
+		pinnedPrefix     = `,"pinned":`
+		pinnedUnchanged  = `,"pinned_unchanged":true`
+		workersPrefix    = `,"workers":`
+		workersUnchanged = `,"workers_unchanged":true`
 		entriesPrefix    = `,"entries":`
 		entriesUnchanged = `,"entries_unchanged":true`
 		topicsPrefix     = `,"topics":`
@@ -849,8 +985,18 @@ func marshalSuperViewWithSlim(
 		idxUnchanged     = `,"ended_worker_index_unchanged":true`
 	)
 
-	fullSize := len(basePrefix) + len(entriesPrefix) + len(entriesJSON) + 1
+	fullSize := len(basePrefix) + len(pinnedPrefix) + len(pinnedJSON) + len(workersPrefix) + len(workersJSON) + len(entriesPrefix) + len(entriesJSON) + 1
 	slimSize := len(basePrefix) + 1
+	if pinnedHash != "" {
+		slimSize += len(pinnedUnchanged)
+	} else {
+		slimSize += len(pinnedPrefix) + len(pinnedJSON)
+	}
+	if workersHash != "" {
+		slimSize += len(workersUnchanged)
+	} else {
+		slimSize += len(workersPrefix) + len(workersJSON)
+	}
 	if entriesHash != "" {
 		slimSize += len(entriesUnchanged)
 	} else {
@@ -871,6 +1017,10 @@ func marshalSuperViewWithSlim(
 
 	fullJSON := make([]byte, 0, fullSize)
 	fullJSON = append(fullJSON, basePrefix...)
+	fullJSON = append(fullJSON, pinnedPrefix...)
+	fullJSON = append(fullJSON, pinnedJSON...)
+	fullJSON = append(fullJSON, workersPrefix...)
+	fullJSON = append(fullJSON, workersJSON...)
 	fullJSON = append(fullJSON, entriesPrefix...)
 	fullJSON = append(fullJSON, entriesJSON...)
 	if topicsHash != "" {
@@ -887,13 +1037,32 @@ func marshalSuperViewWithSlim(
 	}
 	fullJSON = append(fullJSON, '}')
 
-	if entriesHash == "" && topicsHash == "" && threadsHash == "" && idxHash == "" {
-		res = superMarshaledPayload{fullJSON: fullJSON, baseJSON: baseJSON, slimJSON: fullJSON, entriesRaw: entriesJSON}
+	if pinnedHash == "" && workersHash == "" && entriesHash == "" && topicsHash == "" && threadsHash == "" && idxHash == "" {
+		res = superMarshaledPayload{
+			fullJSON:   fullJSON,
+			baseJSON:   baseJSON,
+			slimJSON:   fullJSON,
+			pinnedRaw:  pinnedJSON,
+			workersRaw: workersJSON,
+			entriesRaw: entriesJSON,
+		}
 		return res, nil, nil, "", nil
 	}
 
 	slimJSON := make([]byte, 0, slimSize)
 	slimJSON = append(slimJSON, basePrefix...)
+	if pinnedHash != "" {
+		slimJSON = append(slimJSON, pinnedUnchanged...)
+	} else {
+		slimJSON = append(slimJSON, pinnedPrefix...)
+		slimJSON = append(slimJSON, pinnedJSON...)
+	}
+	if workersHash != "" {
+		slimJSON = append(slimJSON, workersUnchanged...)
+	} else {
+		slimJSON = append(slimJSON, workersPrefix...)
+		slimJSON = append(slimJSON, workersJSON...)
+	}
 	if entriesHash != "" {
 		slimJSON = append(slimJSON, entriesUnchanged...)
 	} else {
@@ -912,15 +1081,20 @@ func marshalSuperViewWithSlim(
 	slimJSON = append(slimJSON, '}')
 
 	res = superMarshaledPayload{
-		fullJSON:     fullJSON,
-		baseJSON:     baseJSON,
-		slimJSON:     slimJSON,
-		entriesRaw:   entriesJSON,
-		topicsRaw:    topicsJSON,
-		topicEntries: topicEntries,
-		threadsRaw:   threadsJSON,
-		endedRaw:     idxJSON,
+		fullJSON:      fullJSON,
+		baseJSON:      baseJSON,
+		slimJSON:      slimJSON,
+		pinnedRaw:     pinnedJSON,
+		workersRaw:    workersJSON,
+		workerEntries: workerEntries,
+		entriesRaw:    entriesJSON,
+		topicsRaw:     topicsJSON,
+		topicEntries:  topicEntries,
+		threadsRaw:    threadsJSON,
+		endedRaw:      idxJSON,
 		hashes: superSectionHashes{
+			pinned:      pinnedHash,
+			workers:     workersHash,
 			entries:     entriesHash,
 			topics:      topicsHash,
 			threads:     threadsHash,
@@ -930,25 +1104,34 @@ func marshalSuperViewWithSlim(
 	return res, idx, idxJSON, idxHash, nil
 }
 
-func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSectionHashes, lastTopics []superTopicKey) []byte {
+func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSectionHashes, lastTopics []superTopicKey, lastWorkers []superWorkerKey) []byte {
 	if !hasSentSuper || len(snap.superBaseJSON) < 2 || snap.superBaseJSON[len(snap.superBaseJSON)-1] != '}' {
 		return snap.superJSON
 	}
 	cur := snap.superHashes
+	samePinned := cur.pinned != "" && cur.pinned == last.pinned
+	sameWorkers := cur.workers != "" && cur.workers == last.workers
 	sameEntries := cur.entries != "" && cur.entries == last.entries
 	sameTopics := cur.topics != "" && cur.topics == last.topics
 	sameThreads := cur.threads != "" && cur.threads == last.threads
 	sameEnded := cur.endedWorker != "" && cur.endedWorker == last.endedWorker
 
+	var workersPatchJSON []byte
+	useWorkersPatch := false
+	if !sameWorkers && cur.workers != "" {
+		workersPatchJSON, useWorkersPatch = buildWorkersPatchJSON(snap.superWorkerEntries, lastWorkers)
+	}
 	var topicsPatchJSON []byte
 	useTopicsPatch := false
 	if !sameTopics && cur.topics != "" {
 		topicsPatchJSON, useTopicsPatch = buildTopicsPatchJSON(snap.superTopicEntries, lastTopics)
 	}
-	if !sameEntries && !sameTopics && !useTopicsPatch && !sameThreads && !sameEnded {
+	if !samePinned && !sameWorkers && !useWorkersPatch && !sameEntries && !sameTopics && !useTopicsPatch && !sameThreads && !sameEnded {
 		return snap.superJSON
 	}
-	allNonEmptySame := (cur.entries == "" || sameEntries) &&
+	allNonEmptySame := (cur.pinned == "" || samePinned) &&
+		(cur.workers == "" || sameWorkers) &&
+		(cur.entries == "" || sameEntries) &&
 		(cur.topics == "" || sameTopics) &&
 		(cur.threads == "" || sameThreads) &&
 		(cur.endedWorker == "" || sameEnded)
@@ -957,21 +1140,46 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 	}
 
 	const (
-		entriesPrefix     = `,"entries":`
-		entriesUnchanged  = `,"entries_unchanged":true`
-		topicsPrefix      = `,"topics":`
-		topicsUnchanged   = `,"topics_unchanged":true`
-		topicsPatchPrefix = `,"topics_patch":`
-		threadsPrefix     = `,"threads":`
-		threadsUnchanged  = `,"threads_unchanged":true`
-		idxFieldPrefix    = `,"ended_worker_index":`
-		idxUnchanged      = `,"ended_worker_index_unchanged":true`
+		pinnedPrefix       = `,"pinned":`
+		pinnedUnchanged    = `,"pinned_unchanged":true`
+		workersPrefix      = `,"workers":`
+		workersUnchanged   = `,"workers_unchanged":true`
+		workersPatchPrefix = `,"workers_patch":`
+		entriesPrefix      = `,"entries":`
+		entriesUnchanged   = `,"entries_unchanged":true`
+		topicsPrefix       = `,"topics":`
+		topicsUnchanged    = `,"topics_unchanged":true`
+		topicsPatchPrefix  = `,"topics_patch":`
+		threadsPrefix      = `,"threads":`
+		threadsUnchanged   = `,"threads_unchanged":true`
+		idxFieldPrefix     = `,"ended_worker_index":`
+		idxUnchanged       = `,"ended_worker_index_unchanged":true`
 	)
+	pinnedRaw := snap.superPinnedRaw
+	if len(pinnedRaw) == 0 {
+		pinnedRaw = []byte("[]")
+	}
+	workersRaw := snap.superWorkersRaw
+	if len(workersRaw) == 0 {
+		workersRaw = []byte("[]")
+	}
 	entriesRaw := snap.superEntriesRaw
 	if len(entriesRaw) == 0 {
 		entriesRaw = []byte("[]")
 	}
 	size := len(snap.superBaseJSON)
+	if samePinned {
+		size += len(pinnedUnchanged)
+	} else {
+		size += len(pinnedPrefix) + len(pinnedRaw)
+	}
+	if sameWorkers {
+		size += len(workersUnchanged)
+	} else if useWorkersPatch {
+		size += len(workersUnchanged) + len(workersPatchPrefix) + len(workersPatchJSON)
+	} else {
+		size += len(workersPrefix) + len(workersRaw)
+	}
 	if sameEntries {
 		size += len(entriesUnchanged)
 	} else {
@@ -1002,6 +1210,22 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 	}
 	buf := make([]byte, 0, size)
 	buf = append(buf, snap.superBaseJSON[:len(snap.superBaseJSON)-1]...)
+	if samePinned {
+		buf = append(buf, pinnedUnchanged...)
+	} else {
+		buf = append(buf, pinnedPrefix...)
+		buf = append(buf, pinnedRaw...)
+	}
+	if sameWorkers {
+		buf = append(buf, workersUnchanged...)
+	} else if useWorkersPatch {
+		buf = append(buf, workersUnchanged...)
+		buf = append(buf, workersPatchPrefix...)
+		buf = append(buf, workersPatchJSON...)
+	} else {
+		buf = append(buf, workersPrefix...)
+		buf = append(buf, workersRaw...)
+	}
 	if sameEntries {
 		buf = append(buf, entriesUnchanged...)
 	} else {
@@ -1129,32 +1353,35 @@ type superSnapshotMeta struct {
 }
 
 type stateSnapshot struct {
-	seq               uint64
-	hasSuper          bool
-	superJSON         []byte
-	superBaseJSON     []byte
-	superSlimJSON     []byte
-	superEntriesRaw   []byte
-	superTopicsRaw    []byte
-	superTopicEntries []superTopicEntry
-	superThreadsRaw   []byte
-	superEndedRaw     []byte
-	superETag         string
-	superHashes       superSectionHashes
-	superAt           time.Time
-	superKey          stateCacheKey
-	superRev          superStateRev
-	superBcastRev     superBroadcasterRev
-	superHasTTL       bool
-	superCacheValid   bool
-	hasState          bool
-	stateJSON         []byte
-	stateETag         string
-	stateAt           time.Time
-	stateKey          stateCacheKey
-	stateCacheValid   bool
-	hasQuota          bool
-	quotaJSON         []byte
+	seq                uint64
+	hasSuper           bool
+	superJSON          []byte
+	superBaseJSON      []byte
+	superSlimJSON      []byte
+	superPinnedRaw     []byte
+	superWorkersRaw    []byte
+	superWorkerEntries []superWorkerEntry
+	superEntriesRaw    []byte
+	superTopicsRaw     []byte
+	superTopicEntries  []superTopicEntry
+	superThreadsRaw    []byte
+	superEndedRaw      []byte
+	superETag          string
+	superHashes        superSectionHashes
+	superAt            time.Time
+	superKey           stateCacheKey
+	superRev           superStateRev
+	superBcastRev      superBroadcasterRev
+	superHasTTL        bool
+	superCacheValid    bool
+	hasState           bool
+	stateJSON          []byte
+	stateETag          string
+	stateAt            time.Time
+	stateKey           stateCacheKey
+	stateCacheValid    bool
+	hasQuota           bool
+	quotaJSON          []byte
 }
 
 // stateBroadcaster fans out one shared periodic/event-driven snapshot across
@@ -1695,6 +1922,9 @@ func (b *stateBroadcaster) commitSnapshotWithMeta(
 			b.snap.superJSON = superPayload.fullJSON
 			b.snap.superBaseJSON = superPayload.baseJSON
 			b.snap.superSlimJSON = superPayload.slimJSON
+			b.snap.superPinnedRaw = superPayload.pinnedRaw
+			b.snap.superWorkersRaw = superPayload.workersRaw
+			b.snap.superWorkerEntries = superPayload.workerEntries
 			b.snap.superEntriesRaw = superPayload.entriesRaw
 			b.snap.superTopicsRaw = superPayload.topicsRaw
 			b.snap.superTopicEntries = superPayload.topicEntries

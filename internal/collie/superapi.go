@@ -245,8 +245,6 @@ type superView struct {
 	Earlier        bool       `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
 	// Pending: active Collie --opt and --check messages in chat:main (within 24h).
 	Pending []PendingItem `json:"pending"`
-	// Pinned: messages in chat:main manually pinned by the human (separate from Pending).
-	Pinned []PinnedItem `json:"pinned"`
 	// PinnedTopics: topic titles/keys manually pinned by the human, preserving pin order.
 	PinnedTopics []string `json:"pinned_topics"`
 	// WaitingTimers: earliest next_run per topic for active one-shot main-chat timers.
@@ -255,11 +253,10 @@ type superView struct {
 	// for unclosed active human chat:main messages. Replied messages are omitted.
 	MsgStates map[string]MsgStateView `json:"msg_states,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
-	LastReadEntryID     string    `json:"last_read_entry_id,omitempty"`
-	Workers             []*Worker `json:"workers"`
-	EndedWorkersTotal   int       `json:"ended_workers_total,omitempty"`
-	EndedWorkersOmitted int       `json:"ended_workers_omitted,omitempty"`
-	Queued              int       `json:"queued"`
+	LastReadEntryID     string `json:"last_read_entry_id,omitempty"`
+	EndedWorkersTotal   int    `json:"ended_workers_total,omitempty"`
+	EndedWorkersOmitted int    `json:"ended_workers_omitted,omitempty"`
+	Queued              int    `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int  `json:"queued_router"`
 	Paused       bool `json:"paused"`
@@ -293,6 +290,11 @@ type superView struct {
 	// Kept at the end of superView so the SSE broadcaster can splice or omit
 	// rarely-changing heavy collections in O(1) without a second json.Marshal
 	// pass while keeping fullJSON byte-for-byte identical to json.Marshal(sv).
+	Pinned                    []PinnedItem            `json:"pinned"`
+	PinnedUnchanged           bool                    `json:"pinned_unchanged,omitempty"`
+	Workers                   []*Worker               `json:"workers"`
+	WorkersUnchanged          bool                    `json:"workers_unchanged,omitempty"`
+	WorkersPatch              []*Worker               `json:"workers_patch,omitempty"`
 	Entries                   []*Entry                `json:"entries"`
 	EntriesUnchanged          bool                    `json:"entries_unchanged,omitempty"`
 	Topics                    []SuperTopicView        `json:"topics,omitempty"`
@@ -1167,6 +1169,7 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 	var lastSuperETag string
 	var lastHashes superSectionHashes
 	var lastTopics []superTopicKey
+	var lastWorkers []superWorkerKey
 	var hasSentSuper bool
 	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
@@ -1180,14 +1183,16 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 					lastSuperETag = snap.superETag
 					lastHashes = snap.superHashes
 					lastTopics = snapshotTopicKeys(snap.superTopicEntries)
+					lastWorkers = snapshotWorkerKeys(snap.superWorkerEntries)
 					hasSentSuper = true
 					skipSuperETag = ""
 				} else {
 					skipSuperETag = ""
-					payload := selectSSESuperPayload(snap, hasSentSuper, lastHashes, lastTopics)
+					payload := selectSSESuperPayload(snap, hasSentSuper, lastHashes, lastTopics, lastWorkers)
 					lastSuperETag = snap.superETag
 					lastHashes = snap.superHashes
 					lastTopics = snapshotTopicKeys(snap.superTopicEntries)
+					lastWorkers = snapshotWorkerKeys(snap.superWorkerEntries)
 					hasSentSuper = true
 					if sse.sendWithID(snap.superETag, "super", payload) != nil {
 						return

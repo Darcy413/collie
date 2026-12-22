@@ -748,6 +748,7 @@
       collieTouchMomentum = false;
       clearPendingOlderRetry();
       cancelOlderRecheckRAF();
+      cancelTopicReadSync();
       deferredScrollMask = 0;
       pendingOlderCommit = null;
       olderCommitChainLatch = false;
@@ -762,6 +763,7 @@
       }
     }
     if (typeof onCollieUserScrollSettled === "function") onCollieUserScrollSettled();
+    flushDeferredTopicReadSync();
     if (!collieTouchActive && pendingOlderCommit && typeof flushPendingOlderBatch === "function") {
       if (sc && sc.scrollTop < 0) {
         schedulePendingOlderRetry(80);
@@ -815,12 +817,15 @@
     const mask = liveUpdateMask;
     liveUpdateMask = 0;
     if (!mask) return;
+    // Read-heavy Collie timeline update runs before sidebar DOM writes so
+    // renderSuper() measures a clean layout tree instead of triggering a forced
+    // full-document style recalc after renderSide().
+    if ((mask & LIVE_SUPER) && view === "collie") renderSuper();
     if (mask & LIVE_SIDE) renderSide();
     if (mask & LIVE_PENDING_BARS) renderRouterPendingBars();
     if (mask & LIVE_UPDATE_ENTRY) renderUpdateEntry();
     if ((mask & LIVE_HEAD) && view === "pane") renderHead();
     if ((mask & LIVE_HEAD || mask & LIVE_SIDE || mask & LIVE_SUPER) && drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
-    if ((mask & LIVE_SUPER) && view === "collie") renderSuper();
   }
   function scheduleLiveUpdates(mask) {
     if (collieScrolling && view === "collie" && !superComposing && !document.hidden && typeof requestAnimationFrame === "function") {
@@ -956,8 +961,8 @@
     const isOn = !!online;
     for (const el of [$("#conn"), $("#rail-conn")]) {
       if (!el?.classList) continue;
-      el.classList.toggle("on", isOn);
-      el.classList.toggle("off", !isOn);
+      if (el.classList.contains("on") !== isOn) el.classList.toggle("on", isOn);
+      if (el.classList.contains("off") !== !isOn) el.classList.toggle("off", !isOn);
     }
   }
   const RELOADED_FOR_UPDATE_KEY = "collie.reloadedForUpdate";
@@ -1022,7 +1027,37 @@
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
+    const pinnedUnchanged = !Array.isArray(rawSup?.pinned) && !!rawSup?.pinned_unchanged && Array.isArray(sup?.pinned);
+    const workersUnchanged = !Array.isArray(rawSup?.workers) && !!rawSup?.workers_unchanged && !Array.isArray(rawSup?.workers_patch) && Array.isArray(sup?.workers);
     const entriesUnchanged = !Array.isArray(rawSup?.entries) && !!rawSup?.entries_unchanged && Array.isArray(sup?.entries);
+    const topicsUnchanged = !Array.isArray(rawSup?.topics) && !!rawSup?.topics_unchanged && !Array.isArray(rawSup?.topics_patch) && Array.isArray(sup?.topics);
+    const threadsUnchanged = !Array.isArray(rawSup?.threads) && !!rawSup?.threads_unchanged && Array.isArray(sup?.threads);
+    const endedIdxUnchanged = !Array.isArray(rawSup?.ended_worker_index) && !!rawSup?.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index);
+    const prevSideMeta = hadSyncedBefore ? [
+      sup.router?.status || "",
+      sup.router?.turn_kind || "",
+      sup.queued || 0,
+      sup.timers_count ?? "",
+      sup.follow?.next || "",
+      sup.last_read_entry_id || "",
+      (sup.pending || []).length,
+      sup.pending?.[0]?.id || "",
+      sup.pending?.[sup.pending.length - 1]?.id || "",
+      sup.integrations_summary?.error || 0,
+      sup.plugins_summary?.error || 0,
+      sup.peers_summary?.pending_incoming || 0,
+      sup.peers_summary?.active || 0,
+    ].join("|") : "";
+    const prevPendBarMeta = hadSyncedBefore ? [
+      sup.paused ? 1 : 0,
+      sup.router?.alive ? 1 : 0,
+      sup.router?.status || "",
+      sup.router?.fallback_active ? 1 : 0,
+      sup.router?.pending_switch?.kind || "",
+      sup.router?.pending_switch?.model || "",
+      sup.router?.error?.code || "",
+      sup.peers_summary?.pending_incoming || 0,
+    ].join("|") : "";
     const rawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : (entriesUnchanged ? sup.entries : []);
     if (!entriesUnchanged) ingestEntryFileMeta(rawEntries);
     const firstPrevId = sup.entries?.[0]?.id || "";
@@ -1075,10 +1110,12 @@
       : true;
     const prevCached = fromCacheReconcile ? chatEntries() : null;
     const prevBlockedWorkers = new Set();
-    for (const pw of sup.workers || []) {
-      if (pw && !pw.ended && pw.status === "blocked" && !pw.ask_silenced) {
-        if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
-        if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
+    if (!workersUnchanged) {
+      for (const pw of sup.workers || []) {
+        if (pw && !pw.ended && pw.status === "blocked" && !pw.ask_silenced) {
+          if (pw.name) prevBlockedWorkers.add("n:" + pw.name);
+          if (pw.pane_id) prevBlockedWorkers.add("p:" + pw.pane_id);
+        }
       }
     }
     const prevHadOlder = !anchorWin ? canLoadOlder() : false;
@@ -1177,7 +1214,40 @@
         scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0));
       }
     } else {
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0) | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
+      const nextSideMeta = hadSyncedBefore ? [
+        sup.router?.status || "",
+        sup.router?.turn_kind || "",
+        sup.queued || 0,
+        sup.timers_count ?? "",
+        sup.follow?.next || "",
+        sup.last_read_entry_id || "",
+        (sup.pending || []).length,
+        sup.pending?.[0]?.id || "",
+        sup.pending?.[sup.pending.length - 1]?.id || "",
+        sup.integrations_summary?.error || 0,
+        sup.plugins_summary?.error || 0,
+        sup.peers_summary?.pending_incoming || 0,
+        sup.peers_summary?.active || 0,
+      ].join("|") : "";
+      const nextPendBarMeta = hadSyncedBefore ? [
+        sup.paused ? 1 : 0,
+        sup.router?.alive ? 1 : 0,
+        sup.router?.status || "",
+        sup.router?.fallback_active ? 1 : 0,
+        sup.router?.pending_switch?.kind || "",
+        sup.router?.pending_switch?.model || "",
+        sup.router?.error?.code || "",
+        sup.peers_summary?.pending_incoming || 0,
+      ].join("|") : "";
+      const sideUnchanged = hadSyncedBefore && !appliedLiveState && workersUnchanged && endedIdxUnchanged
+        && topicsUnchanged && threadsUnchanged && entriesUnchanged && nextSideMeta === prevSideMeta;
+      const pendBarUnchanged = hadSyncedBefore && !appliedLiveState && nextPendBarMeta === prevPendBarMeta;
+      const mask = (sideUnchanged ? 0 : LIVE_SIDE)
+        | (pendBarUnchanged ? 0 : LIVE_PENDING_BARS)
+        | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0)
+        | (view === "collie" ? LIVE_SUPER : 0)
+        | (view === "pane" ? LIVE_HEAD : 0);
+      if (mask) scheduleLiveUpdates(mask);
     }
     return true;
   }
@@ -1266,6 +1336,14 @@
       if (!obj || typeof obj !== "object") return "";
       if ((obj.chat_revision || 0) !== (sup.chat_revision || 0)) return "";
       if (lid && apiEtags.get("super") && apiEtags.get("super") !== lid) return "";
+      if (obj.pinned_unchanged) {
+        if (!Array.isArray(sup.pinned)) return "";
+        obj.pinned = sup.pinned;
+      }
+      if (obj.workers_unchanged || obj.workers_patch) {
+        if (!Array.isArray(sup.workers)) return "";
+        obj.workers = sup.workers;
+      }
       if (obj.entries_unchanged) {
         if (!Array.isArray(sup.entries)) return "";
         if (cacheDeferredOlder.length) {
@@ -1287,6 +1365,9 @@
         if (!Array.isArray(sup.ended_worker_index)) return "";
         obj.ended_worker_index = sup.ended_worker_index;
       }
+      delete obj.pinned_unchanged;
+      delete obj.workers_unchanged;
+      delete obj.workers_patch;
       delete obj.entries_unchanged;
       delete obj.topics_unchanged;
       delete obj.topics_patch;
@@ -3510,11 +3591,107 @@
     if (!el || typeof el.getBoundingClientRect !== "function") return false;
     return rectVisibleInViewport(el.getBoundingClientRect(), sr);
   }
+  const TOPIC_READ_SYNC_THROTTLE_MS = 160;
+  let _topicReadSyncLastAt = 0;
+  let _topicReadSyncTimer = 0;
+  let _topicReadSyncRAF = 0;
+  let _topicReadSyncPending = null;
+  let _lastTopicViewportKey = "";
+
+  function cancelTopicReadSync() {
+    if (_topicReadSyncTimer) { clearTimeout(_topicReadSyncTimer); _topicReadSyncTimer = 0; }
+    if (_topicReadSyncRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(_topicReadSyncRAF);
+    }
+    _topicReadSyncRAF = 0;
+    _topicReadSyncPending = null;
+  }
+  function isCollieScrollBusyForTopicRead() {
+    return !!(collieScrolling || collieTouchActive || (typeof collieScroll === "function" && collieScroll().smoothScrolling));
+  }
+  function runPendingTopicReadSync() {
+    const req = _topicReadSyncPending;
+    _topicReadSyncPending = null;
+    if (!req) return;
+    if (!req.settle && isCollieScrollBusyForTopicRead()) {
+      _topicReadSyncPending = req;
+      return;
+    }
+    syncTopicReadFromMainViewport(req);
+  }
+  function scheduleTopicReadSync(opts = {}) {
+    if (!_hasAnyTopicUnread && !_topicDwellTimers.size && !opts.force) return false;
+    const prev = _topicReadSyncPending;
+    _topicReadSyncPending = {
+      fromUserScroll: !!(prev?.fromUserScroll || opts.fromUserScroll),
+      allowDwellArm: !!(prev?.allowDwellArm || opts.allowDwellArm),
+      skipRender: prev ? (prev.skipRender && !!opts.skipRender) : !!opts.skipRender,
+      settle: !!(prev?.settle || opts.settle),
+    };
+    // Defer layout-measuring viewport scan while actively scrolling; settle on scroll stop.
+    if (!opts.settle && isCollieScrollBusyForTopicRead()) {
+      if (_topicReadSyncTimer) { clearTimeout(_topicReadSyncTimer); _topicReadSyncTimer = 0; }
+      return false;
+    }
+    const now = performance.now();
+    const waitMs = opts.settle ? 0 : Math.max(0, TOPIC_READ_SYNC_THROTTLE_MS - (now - _topicReadSyncLastAt));
+    if (waitMs > 0) {
+      if (!_topicReadSyncTimer) {
+        _topicReadSyncTimer = setTimeout(() => {
+          _topicReadSyncTimer = 0;
+          if (!_topicReadSyncPending) return;
+          if (!_topicReadSyncPending.settle && isCollieScrollBusyForTopicRead()) return;
+          if (typeof requestAnimationFrame === "function") {
+            if (_topicReadSyncRAF) return;
+            let ranSync = false;
+            const id = requestAnimationFrame(() => {
+              ranSync = true;
+              _topicReadSyncRAF = 0;
+              runPendingTopicReadSync();
+            });
+            if (!ranSync) _topicReadSyncRAF = id;
+          } else {
+            runPendingTopicReadSync();
+          }
+        }, waitMs);
+      }
+      return false;
+    }
+    if (_topicReadSyncTimer) { clearTimeout(_topicReadSyncTimer); _topicReadSyncTimer = 0; }
+    if (typeof requestAnimationFrame === "function") {
+      if (_topicReadSyncRAF) return false;
+      let ranSync = false;
+      const id = requestAnimationFrame(() => {
+        ranSync = true;
+        _topicReadSyncRAF = 0;
+        runPendingTopicReadSync();
+      });
+      if (!ranSync) _topicReadSyncRAF = id;
+      return false;
+    }
+    runPendingTopicReadSync();
+    return true;
+  }
+  function flushDeferredTopicReadSync() {
+    if (!_topicReadSyncPending) return false;
+    if (isCollieScrollBusyForTopicRead()) return false;
+    _topicReadSyncPending.settle = true;
+    return scheduleTopicReadSync({ settle: true });
+  }
   function syncTopicReadFromMainViewport(opts = {}) {
+    _topicReadSyncLastAt = performance.now();
     loadSessionReadEntryIds();
     const entries = opts.entries || allKnownEntries();
     const scanKey = `${entriesFingerprint(entries)}|${_sessionReadGen}|rc:${readCursorId || ""}|sr:${serverReadCursorId || ""}`;
     if (!_hasAnyTopicUnread && !_topicDwellTimers.size && scanKey === _lastTopicScanKey) {
+      return false;
+    }
+    const fromUserScroll = !!opts.fromUserScroll;
+    const allowPassiveArm = !!opts.allowDwellArm && !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false) && isUserRecentlyActive();
+    const boxPre = $("#super-thread");
+    const scPre = boxPre?.parentElement;
+    const vpKey = `${scanKey}|st:${Math.round(scPre?.scrollTop || 0)}|ch:${scPre?.clientHeight || 0}|pa:${allowPassiveArm ? 1 : 0}|ar:${activeThreadRoot || ""}|td:${tdDrawer?.hidden ? 1 : 0}`;
+    if (!fromUserScroll && !opts.settle && _hasAnyTopicUnread && vpKey === _lastTopicViewportKey) {
       return false;
     }
     const info = opts.threadInfo || computeReplyThreads(entries);
@@ -3538,16 +3715,16 @@
     }
     if (!unreadItems.length) {
       _lastTopicScanKey = scanKey;
+      _lastTopicViewportKey = "";
       return false;
     }
-    const fromUserScroll = !!opts.fromUserScroll;
     if (isMainChatObscuredForRead(true)) {
       clearAllTopicDwellTimers();
+      _lastTopicViewportKey = "";
       return false;
     }
-    const allowPassiveArm = !!opts.allowDwellArm && !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false) && isUserRecentlyActive();
-    const box = $("#super-thread");
-    const sc = box?.parentElement;
+    const box = boxPre;
+    const sc = scPre;
     if (!box || !sc || sc.clientHeight <= 0 || typeof sc.getBoundingClientRect !== "function") {
       return false;
     }
@@ -3646,6 +3823,9 @@
       renderCollieThreadsMenu(info, entries);
     }
     _lastTopicScanKey = `${entriesFingerprint(entries)}|${_sessionReadGen}|rc:${readCursorId || ""}|sr:${serverReadCursorId || ""}`;
+    _lastTopicViewportKey = (!changed && _hasAnyTopicUnread)
+      ? `${_lastTopicScanKey}|st:${Math.round(sc?.scrollTop || 0)}|ch:${sc?.clientHeight || 0}|pa:${allowPassiveArm ? 1 : 0}|ar:${activeThreadRoot || ""}|td:${tdDrawer?.hidden ? 1 : 0}`
+      : "";
     return changed;
   }
   function normSup(s, opts = null) {
@@ -3661,6 +3841,24 @@
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
     if (liveSuperSynced && revision < previous) return sup;
+    if (!Array.isArray(s.pinned)) {
+      s.pinned = (s.pinned_unchanged && Array.isArray(sup?.pinned)) ? sup.pinned : [];
+    }
+    delete s.pinned_unchanged;
+    if (!Array.isArray(s.workers)) {
+      s.workers = (s.workers_unchanged && Array.isArray(sup?.workers)) ? sup.workers : [];
+    }
+    if (Array.isArray(s.workers_patch) && s.workers_patch.length && Array.isArray(s.workers)) {
+      const byName = new Map();
+      for (const pw of s.workers_patch) {
+        if (pw?.name) byName.set(pw.name, pw);
+      }
+      if (byName.size) {
+        s.workers = s.workers.map((w) => (w && byName.has(w.name) ? byName.get(w.name) : w));
+      }
+    }
+    delete s.workers_patch;
+    delete s.workers_unchanged;
     if (!Array.isArray(s.entries)) {
       s.entries = (s.entries_unchanged && Array.isArray(sup?.entries)) ? sup.entries : [];
     }
@@ -3753,6 +3951,7 @@
     s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {
+      if (s.pinned === sup?.pinned) s.pinned = s.pinned.slice();
       const pinIds = new Set(s.pinned.map((p) => p?.id).filter(Boolean));
       const cleanPending = [];
       for (let i = 0; i < s.pending.length; i++) {
@@ -4166,7 +4365,10 @@
       box._keyedMap = nodeMap;
       if (box.children.length) box.innerHTML = "";
     }
-    const anim = !!(mode && ready && !box.hidden && gmLive());
+    const sideCollapsedHidden = box.id !== "rail-live"
+      && !!$(".app")?.classList?.contains?.("side-collapsed")
+      && !$(".app")?.classList?.contains?.("side-open");
+    const anim = !!(mode && ready && !box.hidden && !sideCollapsedHidden && gmLive());
     const prevTops = anim ? gmSnap(nodeMap.values()) : 0;
     const nextKeys = new Set();
     for (let i = 0; i < items.length; i++) nextKeys.add(items[i].key);

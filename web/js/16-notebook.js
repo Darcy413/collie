@@ -24,6 +24,8 @@
   var notesExpanded = threadsExpanded, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _npPlansMoreDoneOnly = false, _lastCollieTopH = 0, _lastNotebookRenderKey = "", _lastNbTasksKey = "";
   let _lastNbDateSig = "", _lastNbPlansSig = "", _lastNbFilesSig = "", _lastNbTimersSig = "", _lastNbColdLoading = false;
+  var _npDomGen = 0;
+  let _lastNpExpandedSig = "", _lastNpRefSig = "";
   var _npScrollEdgeRAF = 0;
   function isNotebookColdLoading() {
     return !notebookData && (notebookFetching || _nbInitialLoadArmed);
@@ -293,7 +295,7 @@
       try { a.cancel(); } catch {}
     }
     if (notesPane?.style) notesPane.style.height = "";
-    if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+    if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
   }
   function runNotebookTransition(mutateFn, opts = {}) {
     const canAnim = !!(notesPane && notesOpen && gmLive()
@@ -304,7 +306,7 @@
       mutateFn();
       if (opts.resetScrollTop && npBodyEl) npBodyEl.scrollTop = 0;
       if (opts.revealEl && canAnim) gmIn(opts.revealEl, opts.revealCls === "is-gm-swap" ? "is-gm-swap" : "is-np-reveal");
-      if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+      if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
       return;
     }
     const wide = isWideNotesViewport();
@@ -354,7 +356,7 @@
     }
     if (opts.revealEl) gmIn(opts.revealEl, opts.revealCls === "is-gm-swap" ? "is-gm-swap" : "is-np-reveal");
     if (!anims.length) {
-      if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+      if (typeof scheduleNotebookScrollEdge === "function") scheduleNotebookScrollEdge();
       return;
     }
     const st = { anims, cardAnim, fromH, toH, dur, t0: performance.now(), timer: 0 };
@@ -372,15 +374,27 @@
     const b = notesOpen && gmSnap([npSecPlansEl, $("#np-sec-files"), $("#np-sec-timers")]);
     return () => { if (!b) return; gmFlip(b, npBodyEl, 190); };
   };
-  function syncNotebookScrollEdge() {
-    if (!notesPane || !npBodyEl || _inNotebookTransition) return;
-    const moreBottom = isWideNotesViewport()
+  function readNotebookScrollEdge() {
+    if (!notesPane || !npBodyEl || _inNotebookTransition) return null;
+    return isWideNotesViewport()
       && notesOpen
       && !notesPane.classList.contains("is-hidden")
       && (npBodyEl.scrollHeight - npBodyEl.scrollTop - npBodyEl.clientHeight) > 2;
-    notesPane.classList.toggle("has-scroll-bottom", moreBottom);
+  }
+  function writeNotebookScrollEdge(moreBottom) {
+    if (!notesPane || moreBottom === null) return;
+    if (notesPane.classList.contains("has-scroll-bottom") !== moreBottom) {
+      notesPane.classList.toggle("has-scroll-bottom", moreBottom);
+    }
+  }
+  function syncNotebookScrollEdge() {
+    writeNotebookScrollEdge(readNotebookScrollEdge());
   }
   function scheduleNotebookScrollEdge() {
+    if (typeof scheduleCollieLayoutBatch === "function") {
+      scheduleCollieLayoutBatch({ notebookScrollEdge: true });
+      return;
+    }
     if (_npScrollEdgeRAF) return;
     if (typeof requestAnimationFrame === "function") {
       let ran = false;
@@ -394,63 +408,95 @@
   }
   function syncNotebookRefSections() {
     const allOpen = isNotebookExpanded();
+    const plansTotal = (notebookData?.plans || []).length;
+    const filesTotal = (notebookData?.artifacts || []).length;
+    const timersTotal = (notebookData?.timers || []).length;
+    const refSig = `${_npDomGen}|${allOpen ? 1 : 0}|${curLang()}|${[...notesFolded].sort().join(",")}|${[...notesRefExpanded].sort().join(",")}|${_npRefExtras.plans}:${_npPlansMoreDoneOnly ? 1 : 0}:${plansTotal}|${_npRefExtras.files}:${filesTotal}|${_npRefExtras.timers}:${timersTotal}|${npSecPlansEl?.hidden ? 1 : 0}`;
+    if (refSig === _lastNpRefSig) return;
+    _lastNpRefSig = refSig;
     for (const [key, sec, moreBtn, total, titleKey, titleDef] of [
-      ["plans", npSecPlansEl, npPlansMoreEl, (notebookData?.plans || []).length, "notes.morePlansTitle", "展开查看全部 {n} 项目标"],
-      ["files", $("#np-sec-files"), $("#np-files-more"), (notebookData?.artifacts || []).length, "notes.moreFilesTitle", "展开查看全部 {n} 个产物"],
-      ["timers", $("#np-sec-timers"), $("#np-timers-more"), (notebookData?.timers || []).length, "notes.moreTimersTitle", "展开查看全部 {n} 条定时"],
+      ["plans", npSecPlansEl, npPlansMoreEl, plansTotal, "notes.morePlansTitle", "展开查看全部 {n} 项目标"],
+      ["files", $("#np-sec-files"), $("#np-files-more"), filesTotal, "notes.moreFilesTitle", "展开查看全部 {n} 个产物"],
+      ["timers", $("#np-sec-timers"), $("#np-timers-more"), timersTotal, "notes.moreTimersTitle", "展开查看全部 {n} 条定时"],
     ]) {
       if (!sec) continue;
       const folded = notesFolded.has(key), refOpen = allOpen || notesRefExpanded.has(key);
-      sec.classList.toggle("is-folded", folded);
-      sec.classList.toggle("is-ref-open", refOpen && !folded);
-      sec.querySelector?.(`[data-np-fold="${key}"]`)?.setAttribute("aria-expanded", folded ? "false" : "true");
+      if (sec.classList.contains("is-folded") !== folded) sec.classList.toggle("is-folded", folded);
+      const wantRefOpen = refOpen && !folded;
+      if (sec.classList.contains("is-ref-open") !== wantRefOpen) sec.classList.toggle("is-ref-open", wantRefOpen);
+      const foldEl = sec.querySelector?.(`[data-np-fold="${key}"]`);
+      const nextAriaExp = folded ? "false" : "true";
+      if (foldEl && foldEl.getAttribute("aria-expanded") !== nextAriaExp) foldEl.setAttribute("aria-expanded", nextAriaExp);
       if (key === "plans") {
         const showTree = !sec.hidden && refOpen && !folded;
-        if (npPlansListEl) npPlansListEl.hidden = showTree;
-        if (npPlansTreeEl) npPlansTreeEl.hidden = !showTree;
+        if (npPlansListEl && npPlansListEl.hidden !== showTree) npPlansListEl.hidden = showTree;
+        if (npPlansTreeEl && npPlansTreeEl.hidden !== !showTree) npPlansTreeEl.hidden = !showTree;
       }
       const rem = _npRefExtras[key] || 0;
       if (moreBtn) {
         const hideMore = allOpen || folded || rem <= 0;
-        moreBtn.hidden = hideMore;
-        moreBtn.tabIndex = hideMore ? -1 : 0;
-        moreBtn.setAttribute("aria-hidden", hideMore ? "true" : "false");
-        moreBtn.setAttribute("aria-expanded", refOpen ? "true" : "false");
+        if (moreBtn.hidden !== hideMore) moreBtn.hidden = hideMore;
+        const nextTab = hideMore ? -1 : 0;
+        if (moreBtn.tabIndex !== nextTab) moreBtn.tabIndex = nextTab;
+        const nextAh = hideMore ? "true" : "false";
+        if (moreBtn.getAttribute("aria-hidden") !== nextAh) moreBtn.setAttribute("aria-hidden", nextAh);
+        const nextAe = refOpen ? "true" : "false";
+        if (moreBtn.getAttribute("aria-expanded") !== nextAe) moreBtn.setAttribute("aria-expanded", nextAe);
         if (!hideMore) {
-          moreBtn.textContent = refOpen
+          const nextTxt = refOpen
             ? tx("notes.shrink", "收起")
             : (key === "plans" && _npPlansMoreDoneOnly ? tx("notes.morePlansDone", "+{n} 已完成", { n: rem }) : `+${rem}`);
-          moreBtn.title = refOpen ? tx("notes.shrink", "收起") : tx(titleKey, titleDef, { n: total });
+          if (moreBtn.textContent !== nextTxt) moreBtn.textContent = nextTxt;
+          const nextTitle = refOpen ? tx("notes.shrink", "收起") : tx(titleKey, titleDef, { n: total });
+          if (moreBtn.title !== nextTitle) moreBtn.title = nextTitle;
         }
       }
       const inertVal = folded || !refOpen;
+      const nextInertAh = inertVal ? "true" : "false";
       for (const el of sec.querySelectorAll?.(".np-fold-more") || []) {
         if ("inert" in el && el.inert !== inertVal) el.inert = inertVal;
-        el.setAttribute?.("aria-hidden", inertVal ? "true" : "false");
+        if (el.getAttribute?.("aria-hidden") !== nextInertAh) el.setAttribute?.("aria-hidden", nextInertAh);
       }
     }
-    syncNotebookScrollEdge();
+    scheduleNotebookScrollEdge();
   }
   function syncNotebookExpanded() {
     if (!notesPane) return;
     const drawer = isNotesDrawerMode(), exp = drawer || !!notesExpanded;
-    notesPane.classList.toggle("is-expanded", exp);
-    notesPane.setAttribute("data-expanded", exp ? "true" : "false");
+    const expSig = `${_npDomGen}|${drawer ? 1 : 0}|${exp ? 1 : 0}|${sidePaneActiveMode}|${_npHasExtraThreads ? 1 : 0}|${_npHasExtraPins ? 1 : 0}|${curLang()}`;
+    if (expSig === _lastNpExpandedSig) {
+      syncNotebookRefSections();
+      return;
+    }
+    _lastNpExpandedSig = expSig;
+    if (notesPane.classList.contains("is-expanded") !== exp) notesPane.classList.toggle("is-expanded", exp);
+    const nextExpAttr = exp ? "true" : "false";
+    if (notesPane.getAttribute("data-expanded") !== nextExpAttr) notesPane.setAttribute("data-expanded", nextExpAttr);
     if (npHeadEl) {
-      npHeadEl.title = drawer ? "" : tx("notes.headTitle", "点击空白处切换紧凑或展开");
-      if (drawer) npHeadEl.removeAttribute?.("title");
+      if (drawer) {
+        if (npHeadEl.hasAttribute?.("title")) npHeadEl.removeAttribute?.("title");
+        else if (npHeadEl.title) npHeadEl.title = "";
+      } else {
+        const headTitle = tx("notes.headTitle", "点击空白处切换紧凑或展开");
+        if (npHeadEl.title !== headTitle) npHeadEl.title = headTitle;
+      }
     }
     if (npExpBtn) {
       if (drawer && document.activeElement === npExpBtn && typeof npExpBtn.blur === "function") npExpBtn.blur();
-      npExpBtn.hidden = drawer;
-      npExpBtn.tabIndex = drawer ? -1 : 0;
-      npExpBtn.setAttribute("aria-hidden", drawer ? "true" : "false");
+      if (npExpBtn.hidden !== drawer) npExpBtn.hidden = drawer;
+      const nextExpTab = drawer ? -1 : 0;
+      if (npExpBtn.tabIndex !== nextExpTab) npExpBtn.tabIndex = nextExpTab;
+      const nextExpAh = drawer ? "true" : "false";
+      if (npExpBtn.getAttribute("aria-hidden") !== nextExpAh) npExpBtn.setAttribute("aria-hidden", nextExpAh);
       if (!drawer) {
         const lbl = exp ? tx("notes.shrink", "收起") : tx("notes.expand", "展开");
-        npExpBtn.innerHTML = exp ? NP_ICON_SHRINK : NP_ICON_EXPAND;
-        npExpBtn.title = lbl;
-        npExpBtn.setAttribute("aria-label", lbl);
-        npExpBtn.setAttribute("aria-pressed", exp ? "true" : "false");
+        if (npExpBtn._npExpIcon !== exp) {
+          npExpBtn._npExpIcon = exp;
+          npExpBtn.innerHTML = exp ? NP_ICON_SHRINK : NP_ICON_EXPAND;
+        }
+        if (npExpBtn.title !== lbl) npExpBtn.title = lbl;
+        if (npExpBtn.getAttribute("aria-label") !== lbl) npExpBtn.setAttribute("aria-label", lbl);
+        if (npExpBtn.getAttribute("aria-pressed") !== nextExpAttr) npExpBtn.setAttribute("aria-pressed", nextExpAttr);
       }
     }
     for (const el of npSecTasksEl?.querySelectorAll?.(".np-fold-more") || []) {
@@ -462,8 +508,10 @@
       const pill = $(id);
       if (!pill) continue;
       const hiddenState = !active || exp || pill.hidden;
-      pill.tabIndex = hiddenState ? -1 : 0;
-      pill.setAttribute("aria-hidden", hiddenState ? "true" : "false");
+      const nextPillTab = hiddenState ? -1 : 0;
+      if (pill.tabIndex !== nextPillTab) pill.tabIndex = nextPillTab;
+      const nextPillAh = hiddenState ? "true" : "false";
+      if (pill.getAttribute("aria-hidden") !== nextPillAh) pill.setAttribute("aria-hidden", nextPillAh);
     }
     syncNotebookRefSections();
   }
@@ -731,6 +779,7 @@
         }
       }
 
+      if (plansChanged || filesChanged || timersChanged) _npDomGen++;
       if (!opts.skipSyncExpanded) syncNotebookExpanded();
       else syncNotebookRefSections();
     };
@@ -1054,7 +1103,7 @@
       }
     } else if (drawerChanged && typeof renderNotebookPins === "function") renderNotebookPins();
     syncNotebookExpanded();
-    syncNotebookScrollEdge();
+    scheduleNotebookScrollEdge();
     if (hasRightDrawer) syncDrawerBackButtons();
     if (autoRestoreSide && sideCollapsed) {
       setSideCollapsed(false, { skipPersist: true, immediate, fromNotebook: true });
@@ -1084,7 +1133,7 @@
       syncNotebookVisibility({ animateModeSwap: true, skipSwapFlip: true });
     };
     if (shouldTransition) runNotebookTransition(run, { resetScrollTop: true });
-    else { run(); if (npBodyEl) npBodyEl.scrollTop = 0; syncNotebookScrollEdge(); }
+    else { run(); if (npBodyEl) npBodyEl.scrollTop = 0; scheduleNotebookScrollEdge(); }
   }
   let _notesDeferredRenderTimer = 0, _notesIdlePreRenderTimer = 0, _notesIdlePreRenderIdle = 0;
   function clearNotesIdlePreRender() {

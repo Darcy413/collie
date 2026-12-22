@@ -544,7 +544,7 @@
       }
       if (nudge) nudge.hidden = !st.warn;
       if (nudgePct) nudgePct.textContent = st.pct + "%";
-      if (ringFill) {
+      if (ringFill?.style?.setProperty) {
         ringFill.style.setProperty("stroke-dasharray", CHP_RING_C.toFixed(2));
         ringFill.style.setProperty("stroke-dashoffset", (CHP_RING_C * (1 - st.pct / 100)).toFixed(2));
       }

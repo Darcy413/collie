@@ -56,7 +56,7 @@
           }
         }
         ScrollController.restoreGeometry(sc, pinScreen && !restore && !snap.atBottom ? { ...snap, pinScreen: true } : snap);
-      } else {
+      } else if (viewportChanged || (!collieResizeAnchorTimer && !collieScrolling && !collieTouchActive && !ScrollController.readingPosition)) {
         ScrollController.rememberReadingPosition(sc);
       }
       const moved = Math.abs(sc.scrollTop - prevTop) > 0.5;
@@ -72,11 +72,16 @@
       if (!sc || view !== "collie" || isLayoutGliding() || isKbFlipActive()) return false;
       const w = sc.clientWidth, h = sc.clientHeight;
       if (w <= 0 || h <= 0) return false;
-      const top = sc.getBoundingClientRect?.().top ?? collieResizeTop;
       const initializing = !collieResizeW && !collieResizeH;
       const widthChanged = w !== collieResizeW;
+      const heightChanged = h !== collieResizeH;
+      if (!forceWidth && !initializing && !widthChanged && !heightChanged
+        && (_inRenderSuper || _collieStreamAnchorDepth > 0 || collieScrolling || collieTouchActive || ScrollController.smoothScrolling)) {
+        return false;
+      }
+      const top = sc.getBoundingClientRect?.().top ?? collieResizeTop;
       const topShifted = Math.abs(top - collieResizeTop) > 0.5;
-      const viewportChanged = forceWidth || widthChanged || h !== collieResizeH || topShifted;
+      const viewportChanged = forceWidth || widthChanged || heightChanged || topShifted;
       collieResizeW = w;
       collieResizeH = h;
       collieResizeTop = top;
@@ -152,7 +157,16 @@
     }, true);
 
     if (sc && typeof ResizeObserver === "function") {
-      const observer = new ResizeObserver(() => reconcileCollieGeometry());
+      const observer = new ResizeObserver((entries) => {
+        if (view !== "collie" || isLayoutGliding() || isKbFlipActive()) return;
+        const scResized = !Array.isArray(entries) || entries.some((e) => e?.target === sc);
+        if (!scResized && (_inRenderSuper || _collieStreamAnchorDepth > 0 || collieScrolling || collieTouchActive
+          || ScrollController.smoothScrolling || sc._foldRevealDriving || isSuperRowFlipActive()
+          || olderBusy || newerBusy || vvTransitioning)) {
+          return;
+        }
+        reconcileCollieGeometry();
+      });
       observer.observe(sc);
       observer.observe(box);
       const working = $("#super-working");
@@ -255,29 +269,36 @@
       Math.max(40, Math.floor(maxRange * 0.45)),
     );
     const maybePrefetchOlder = (opts = null) => {
-      if (view !== "collie" || activeJump || !sc || sc.scrollTop < 0 || performance.now() < programmaticScrollUntil) return;
+      if (view !== "collie" || activeJump || !sc || performance.now() < programmaticScrollUntil) return;
+      const st = typeof opts?.st === "number" ? opts.st : sc.scrollTop;
+      if (st < 0) return;
       if (pendingOlderCommit) return;
       if (olderBusy) {
-        if (!olderShowRow && !olderBgFetch && !collieTouchActive && !(collieTouchMomentum && collieScrolling) && sc.scrollTop <= 60) {
+        if (!olderShowRow && !olderBgFetch && !collieTouchActive && !(collieTouchMomentum && collieScrolling) && st <= 60) {
           showOlderRowIfAtTop(true);
         }
         return;
       }
       if (!canLoadOlder()) return;
-      const maxRange = sc.scrollHeight - sc.clientHeight;
+      const sh = typeof opts?.sh === "number" ? opts.sh : sc.scrollHeight;
+      const ch = typeof opts?.ch === "number" ? opts.ch : sc.clientHeight;
+      const maxRange = sh - ch;
       const edgePx = prefetchEdgePx(maxRange);
       if (olderCommitChainLatch) {
-        if (opts?.fromUserScroll && maxRange > 100 && sc.scrollTop >= edgePx && Math.abs(sc.scrollTop - olderCommitTop) > 16) {
+        if (opts?.fromUserScroll && maxRange > 100 && st >= edgePx && Math.abs(st - olderCommitTop) > 16) {
           olderCommitChainLatch = false;
         }
         return;
       }
-      if (maxRange > 100 && sc.scrollTop < edgePx) loadOlder();
+      if (maxRange > 100 && st < edgePx) loadOlder();
     };
-    const maybePrefetchNewer = () => {
+    const maybePrefetchNewer = (opts = null) => {
       if (view !== "collie" || activeJump || !sc || !anchorWin || performance.now() < programmaticScrollUntil) return;
-      const maxRange = sc.scrollHeight - sc.clientHeight;
-      const dist = Math.max(0, maxRange - sc.scrollTop);
+      const sh = typeof opts?.sh === "number" ? opts.sh : sc.scrollHeight;
+      const ch = typeof opts?.ch === "number" ? opts.ch : sc.clientHeight;
+      const st = typeof opts?.st === "number" ? opts.st : sc.scrollTop;
+      const maxRange = sh - ch;
+      const dist = Math.max(0, maxRange - st);
       if (newerBusy) {
         if (!newerShowRow && dist <= 60) showNewerRowIfAtBottom(true);
         return;
@@ -325,33 +346,39 @@
         const sawUser = superJumpScrollSawUser;
         superJumpScrollSawUser = false;
         superJumpScrollRAF = 0;
+        // Single read phase for this rAF frame before any DOM writes (updateSuperJump etc.).
+        const st = sc.scrollTop;
+        const ch = sc.clientHeight;
+        const sh = sc.scrollHeight;
+        const distNow = sh - st - ch;
+        const nowRun = performance.now();
         if (sawUser && skippedUnreadReturn && !skippedUnreadReturn.returning && !anchorWin
-          && performance.now() >= programmaticScrollUntil
+          && nowRun >= programmaticScrollUntil
           && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
           skippedUnreadReturn = null;
         }
         if (sawUser && jumpReturnOrigin && !jumpReturnOrigin.returning
-          && performance.now() >= programmaticScrollUntil) {
-          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+          && nowRun >= programmaticScrollUntil) {
           const sameWin = !anchorWin === !jumpReturnOrigin.fromAnchorWin;
-          if ((!anchorWin && distNow <= 42) || (sameWin && Math.abs(sc.scrollTop - jumpReturnOrigin.scrollTop) <= 84)) {
+          if ((!anchorWin && distNow <= 42) || (sameWin && Math.abs(st - jumpReturnOrigin.scrollTop) <= 84)) {
             jumpReturnOrigin = null;
           }
         }
-        updateSuperJump();
-        if (sawUser && performance.now() >= programmaticScrollUntil) {
+        if (sawUser && nowRun >= programmaticScrollUntil) {
           noteUserActive();
-          if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
-          maybeScheduleReadAtBottom({ fromUserAction: true, allowVisibleTail: collieScrollDir >= 0 });
+          if (_hasAnyTopicUnread) scheduleTopicReadSync({ fromUserScroll: true });
+          maybeScheduleReadAtBottom({ fromUserAction: true, allowVisibleTail: collieScrollDir >= 0, dist: distNow, skipJump: true });
           scheduleScrollReadCheck(260);
-          maybePrefetchOlder({ fromUserScroll: true });
-          maybePrefetchNewer();
+          maybePrefetchOlder({ fromUserScroll: true, st, ch, sh });
+          maybePrefetchNewer({ st, ch, sh });
           if (!anchorWin && older.length) {
-            if (!isCollieNearBottom(sc)) cancelOlderTrimTimer();
+            if (ch > 0 && distNow > AT_BOTTOM_PX) cancelOlderTrimTimer();
             else if ("onscrollend" in window) cancelOlderTrimTimer();
             else scheduleOlderTrimAtBottom(sc, 450);
           }
         }
+        // Write phase: update floating jump button using pre-read dist (zero post-write layout reads).
+        updateSuperJump({ dist: distNow });
       };
       if (typeof requestAnimationFrame === "function") {
         let ranSync = false;
@@ -370,7 +397,10 @@
         }
         if (performance.now() >= programmaticScrollUntil && performance.now() >= collieResizeGraceUntil) {
           scheduleScrollReadCheck(120);
-          onCollieUserScrollSettled();
+          if (!collieScrolling) {
+            onCollieUserScrollSettled();
+            flushDeferredTopicReadSync();
+          }
         }
         if (!anchorWin && older.length && !activeJump && !collieLayoutLock && isCollieNearBottom(sc)) {
           scheduleOlderTrimAtBottom(sc, 320);
