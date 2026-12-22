@@ -931,6 +931,12 @@ window.__collieRegisterThread = function(__H) {
           __S.activeThreadRoot = nextRoot;
           __S.activeThreadAnchor = nextRoot;
         }
+        if (__S.tdDraftRoot === __S.activeThreadRoot) {
+          _tdDraftTopic = finalTo;
+          if (getThreadDraftMap().has(__S.tdDraftRoot)) {
+            setDraftTopicPointer(__S.tdDraftRoot, topicKeyForDraft(finalTo));
+          }
+        }
         _threadTopicDetail = null;
         tdPageBusy = "";
         tdPageError = "";
@@ -1939,23 +1945,171 @@ window.__collieRegisterThread = function(__H) {
     syncThreadSyncProgressBtn();
   }
   var _threadDraftsMap;
+  var _threadDraftTopicsMap;
+  var _threadFilesMap;
+  var _threadReplyMap;
+  var _migratedDraftRootMap;
+  var _tdDraftTopic = "";
+  function getThreadFilesMap() {
+    if (!_threadFilesMap) _threadFilesMap = new Map();
+    return _threadFilesMap;
+  }
+  function getThreadReplyMap() {
+    if (!_threadReplyMap) _threadReplyMap = new Map();
+    return _threadReplyMap;
+  }
+  function resolveCurrentDraftRoot(rootId) {
+    if (!rootId || !_migratedDraftRootMap) return rootId || "";
+    let cur = rootId;
+    const seen = new Set();
+    while (_migratedDraftRootMap.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = _migratedDraftRootMap.get(cur);
+    }
+    return cur;
+  }
+  function stashThreadFiles(rootId) {
+    if (!rootId || !tdComposer) return;
+    const files = tdComposer._takeFiles ? tdComposer._takeFiles() : [];
+    const map = getThreadFilesMap();
+    const prev = map.get(rootId) || [];
+    const merged = prev.length ? (files.length ? [...prev, ...files] : prev) : files;
+    if (merged.length) map.set(rootId, merged);
+    else map.delete(rootId);
+  }
+  function restoreThreadFiles(rootId) {
+    if (!rootId || !tdComposer) return;
+    const map = getThreadFilesMap();
+    const saved = map.get(rootId);
+    if (!saved?.length) return;
+    map.delete(rootId);
+    if (tdComposer._restoreFiles) tdComposer._restoreFiles(saved);
+    else tdComposer._files = [...saved, ...(tdComposer._files || [])];
+  }
+  function stashThreadReply(rootId) {
+    if (!rootId) return;
+    const map = getThreadReplyMap();
+    if (__S.drawerReplyTarget || __S.drawerReplyExcerpt) {
+      map.set(rootId, {
+        target: __S.drawerReplyTarget || null,
+        excerpt: __S.drawerReplyExcerpt || "",
+      });
+    } else {
+      map.delete(rootId);
+    }
+  }
+  function restoreThreadReply(rootId) {
+    const saved = rootId ? getThreadReplyMap().get(rootId) : null;
+    __S.drawerReplyTarget = saved ? saved.target : null;
+    __S.drawerReplyExcerpt = saved ? (saved.excerpt || "") : "";
+  }
   function getThreadDraftMap() {
     if (!_threadDraftsMap) _threadDraftsMap = readDraftMapFromStore("draft.threads");
     return _threadDraftsMap;
+  }
+  function getThreadDraftTopicsMap() {
+    if (!_threadDraftTopicsMap) _threadDraftTopicsMap = readDraftMapFromStore("draft.threads.topics");
+    return _threadDraftTopicsMap;
+  }
+  function topicKeyForDraft(raw) {
+    if (typeof normalizeTopicKey === "function") return normalizeTopicKey(raw);
+    return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().toLowerCase() : "";
+  }
+  function resolveDraftTopicKey(rootId, topicHint = "") {
+    const direct = topicKeyForDraft(topicHint);
+    if (direct) return direct;
+    if (!rootId) return "";
+    const page = activeThreadTopic();
+    if (page?.root_id === rootId && page.topic) {
+      const k = topicKeyForDraft(page.topic);
+      if (k) return k;
+    }
+    if (rootId === __S.tdDraftRoot && _tdDraftTopic) {
+      const k = topicKeyForDraft(_tdDraftTopic);
+      if (k) return k;
+    }
+    const supTopics = __S.sup?.topics;
+    if (Array.isArray(supTopics)) {
+      const hit = supTopics.find((t) => t && t.root_id === rootId && t.topic);
+      if (hit?.topic) return topicKeyForDraft(hit.topic);
+    }
+    const supThreads = __S.sup?.threads;
+    if (Array.isArray(supThreads)) {
+      const hit = supThreads.find((t) => t && t.root_id === rootId && t.topic);
+      if (hit?.topic) return topicKeyForDraft(hit.topic);
+    }
+    return "";
+  }
+  function setDraftTopicPointer(rootId, tKey) {
+    if (!rootId || !tKey) return;
+    const tMap = getThreadDraftTopicsMap();
+    let changed = false;
+    for (const [k, v] of [...tMap.entries()]) {
+      if (v === rootId && k !== tKey) {
+        tMap.delete(k);
+        changed = true;
+      }
+    }
+    const curKeys = [...tMap.keys()];
+    const isAlreadyNewest = tMap.get(tKey) === rootId && curKeys.length > 0 && curKeys[curKeys.length - 1] === tKey;
+    if (!isAlreadyNewest) {
+      tMap.delete(tKey);
+      tMap.set(tKey, rootId);
+      changed = true;
+    }
+    if (changed) writeDraftMapToStore("draft.threads.topics", tMap);
+  }
+  function dropTopicPointersForRoot(rootId) {
+    const tMap = getThreadDraftTopicsMap();
+    let changed = false;
+    for (const [k, v] of [...tMap.entries()]) {
+      if (v === rootId) {
+        tMap.delete(k);
+        changed = true;
+      }
+    }
+    if (changed) writeDraftMapToStore("draft.threads.topics", tMap);
   }
   function getThreadDraft(rootId) {
     if (!rootId) return "";
     return getThreadDraftMap().get(rootId) || "";
   }
-  function setThreadDraft(rootId, val) {
+  function recoverThreadDraftByTopic(realRoot, topicHint = "", liveThreads = null) {
+    if (!realRoot) return "";
+    const map = getThreadDraftMap();
+    if (map.has(realRoot)) return map.get(realRoot) || "";
+    const tKey = topicKeyForDraft(topicHint);
+    if (tKey) {
+      const tMap = getThreadDraftTopicsMap();
+      const oldRoot = tMap.get(tKey);
+      if (oldRoot && oldRoot !== realRoot) {
+        const hasDraftState = map.has(oldRoot) || getThreadFilesMap().has(oldRoot) || getThreadReplyMap().has(oldRoot);
+        const oldTh = liveThreads?.get?.(oldRoot) || null;
+        const oldThTopicKey = oldTh ? topicKeyForDraft(oldTh.topic || "") : "";
+        const oldStillLiveDifferentTopic = !!(oldTh && !oldTh.localOnly && oldThTopicKey !== tKey);
+        if (!hasDraftState || oldStillLiveDifferentTopic) {
+          tMap.delete(tKey);
+          writeDraftMapToStore("draft.threads.topics", tMap);
+        } else {
+          migrateThreadDraft(oldRoot, realRoot);
+          return map.get(realRoot) || "";
+        }
+      }
+    }
+    return "";
+  }
+  function setThreadDraft(rootId, val, topicHint = "") {
     if (!rootId) return;
     const map = getThreadDraftMap();
     const s = String(val || "");
     if (s.trim()) {
       map.delete(rootId);
       map.set(rootId, s.slice(0, 32768));
+      const tKey = resolveDraftTopicKey(rootId, topicHint);
+      if (tKey) setDraftTopicPointer(rootId, tKey);
     } else {
       map.delete(rootId);
+      dropTopicPointersForRoot(rootId);
     }
     writeDraftMapToStore("draft.threads", map);
   }
@@ -1963,15 +2117,51 @@ window.__collieRegisterThread = function(__H) {
     if (!rootId) return;
     const map = getThreadDraftMap();
     if (map.delete(rootId)) writeDraftMapToStore("draft.threads", map);
+    dropTopicPointersForRoot(rootId);
   }
   function migrateThreadDraft(oldRootId, newRootId) {
     if (!oldRootId || !newRootId || oldRootId === newRootId) return;
+    if (!_migratedDraftRootMap) _migratedDraftRootMap = new Map();
+    if (_migratedDraftRootMap.get(newRootId) === oldRootId) _migratedDraftRootMap.delete(newRootId);
+    _migratedDraftRootMap.delete(oldRootId);
+    _migratedDraftRootMap.set(oldRootId, newRootId);
+    if (_migratedDraftRootMap.size > 64) {
+      const oldest = _migratedDraftRootMap.keys().next().value;
+      if (oldest !== undefined) _migratedDraftRootMap.delete(oldest);
+    }
     const map = getThreadDraftMap();
     const val = map.get(oldRootId);
-    if (val === undefined) return;
-    map.delete(oldRootId);
-    if (!map.has(newRootId) && String(val).trim()) map.set(newRootId, val);
-    writeDraftMapToStore("draft.threads", map);
+    if (val !== undefined) {
+      map.delete(oldRootId);
+      if (!map.has(newRootId) && String(val).trim()) map.set(newRootId, val);
+      writeDraftMapToStore("draft.threads", map);
+    }
+    const tMap = getThreadDraftTopicsMap();
+    let tChanged = false;
+    for (const [k, v] of [...tMap.entries()]) {
+      if (v === oldRootId) {
+        tMap.delete(k);
+        if (map.has(newRootId) || getThreadFilesMap().has(oldRootId) || getThreadFilesMap().has(newRootId) || getThreadReplyMap().has(oldRootId) || getThreadReplyMap().has(newRootId)) {
+          tMap.set(k, newRootId);
+        }
+        tChanged = true;
+      }
+    }
+    if (tChanged) writeDraftMapToStore("draft.threads.topics", tMap);
+    const fMap = getThreadFilesMap();
+    if (fMap.has(oldRootId)) {
+      const oldFiles = fMap.get(oldRootId) || [];
+      fMap.delete(oldRootId);
+      if (oldFiles.length) {
+        const curFiles = fMap.get(newRootId) || [];
+        fMap.set(newRootId, curFiles.length ? [...oldFiles, ...curFiles] : oldFiles);
+      }
+    }
+    const rMap = getThreadReplyMap();
+    if (rMap.has(oldRootId)) {
+      if (!rMap.has(newRootId)) rMap.set(newRootId, rMap.get(oldRootId));
+      rMap.delete(oldRootId);
+    }
   }
   function focusThreadDrawerInput() {
     if (!tdInput || !tdDrawer || tdDrawer.hidden || tdDrawer.inert || tdInput.disabled || tdInput.readOnly) return false;
@@ -2027,6 +2217,8 @@ window.__collieRegisterThread = function(__H) {
     } else {
       __S.drawerReplyTarget = null;
       __S.drawerReplyExcerpt = "";
+      const rKey = __S.activeThreadRoot || __S.tdDraftRoot;
+      if (rKey) getThreadReplyMap().delete(rKey);
       const at = +new Date(latest.at) || 0;
       const prefix = th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
       tdTargetText.innerHTML = `${prefix} · <b>${esc(at ? sepTime(at) + " " : "")}${esc(threadWhoLabel(latest))}</b>`;
@@ -3860,15 +4052,25 @@ window.__collieRegisterThread = function(__H) {
       cancelAnimationFrame(tdDrawer._fullRenderRAF);
     }
     tdDrawer._fullRenderRAF = 0;
-    const switched = __S.activeThreadRoot !== realRoot || __S.activeThreadAnchor !== targetId;
+    const switchedRoot = __S.activeThreadRoot !== realRoot;
+    const switched = switchedRoot || __S.activeThreadAnchor !== targetId;
+    const prevActiveRoot = __S.activeThreadRoot;
     const prevDraftRoot = __S.tdDraftRoot;
+    const prevDraftTopic = _tdDraftTopic;
+    const nextDraftTopic = resolved.topic
+      || opts.fallbackTopic
+      || (activeThreadTopic()?.root_id === realRoot ? activeThreadTopic().topic : "")
+      || "";
     if (prevDraftRoot && prevDraftRoot !== realRoot) {
-      if (tdInput) setThreadDraft(prevDraftRoot, tdInput.value);
-      if (tdComposer?._files?.length) tdComposer._clearFiles();
+      if (tdInput) setThreadDraft(prevDraftRoot, tdInput.value, prevDraftTopic);
+      stashThreadFiles(prevDraftRoot);
+      if (prevActiveRoot === prevDraftRoot) stashThreadReply(prevDraftRoot);
     }
     __S.tdDraftRoot = realRoot;
+    _tdDraftTopic = nextDraftTopic;
+    const savedTdDraft = recoverThreadDraftByTopic(realRoot, nextDraftTopic, info?.allThreads || null);
+    restoreThreadFiles(realRoot);
     if (tdInput) {
-      const savedTdDraft = getThreadDraft(realRoot);
       if (prevDraftRoot && prevDraftRoot !== realRoot) {
         tdInput.value = savedTdDraft;
         growThreadInput();
@@ -3888,8 +4090,7 @@ window.__collieRegisterThread = function(__H) {
     if (switched) {
       if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
       hideTopicMergeBar("drawer");
-      __S.drawerReplyTarget = null;
-      __S.drawerReplyExcerpt = "";
+      if (switchedRoot) restoreThreadReply(realRoot);
       __S.tdLastSig = "";
       tdWorkersSig = "";
       tdUrgentHintSig = "";
@@ -4394,6 +4595,7 @@ window.__collieRegisterThread = function(__H) {
     if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
     closeTdTopicSwitchMenu({ immediate: true });
     hideTopicMergeBar("drawer");
+    const closingReplyRoot = __S.activeThreadRoot;
     __S.activeThreadRoot = null;
     __S.activeThreadAnchor = "";
     stopRouterHealthTick();
@@ -4401,6 +4603,7 @@ window.__collieRegisterThread = function(__H) {
       scheduleRouterHealthTick();
     }
     resetThreadPaging();
+    if (closingReplyRoot) stashThreadReply(closingReplyRoot);
     __S.drawerReplyTarget = null;
     __S.drawerReplyExcerpt = "";
     __S.tdLastSig = "";
@@ -4782,6 +4985,8 @@ window.__collieRegisterThread = function(__H) {
     tdTargetReset?.addEventListener("click", () => {
       __S.drawerReplyTarget = null;
       __S.drawerReplyExcerpt = "";
+      const rKey = __S.activeThreadRoot || __S.tdDraftRoot;
+      if (rKey) getThreadReplyMap().delete(rKey);
       const info = computeReplyThreads(allKnownEntries());
       const page = activeThreadTopic();
       const th = (page?.has_older != null && info.allThreads.get(page.root_id)) || resolveThread(info, __S.activeThreadRoot, __S.activeThreadAnchor);
@@ -5067,9 +5272,26 @@ window.__collieRegisterThread = function(__H) {
         grow: growThreadInput,
         trim: true,
         syncSendBtn: syncThreadSendBtn,
-        onDraftChange: (val) => {
-          const draftKey = __S.activeThreadRoot || __S.tdDraftRoot;
-          if (draftKey) setThreadDraft(draftKey, val);
+        onDraftChange: (val, ctx) => {
+          const draftKey = resolveCurrentDraftRoot(ctx?.submitDraftKey || "") || __S.activeThreadRoot || __S.tdDraftRoot;
+          if (draftKey) setThreadDraft(draftKey, val, ctx?.submitTopic || "");
+        },
+        onDraftRestore: (draft, files, ctx) => {
+          const submitKey = resolveCurrentDraftRoot(ctx?.submitDraftKey || "");
+          const curKey = __S.activeThreadRoot || __S.tdDraftRoot || "";
+          if (submitKey && curKey !== submitKey) {
+            if (String(draft || "").trim()) {
+              const prev = getThreadDraft(submitKey);
+              setThreadDraft(submitKey, prev ? draft + "\n" + prev : draft, ctx?.submitTopic || "");
+            }
+            if (files?.length) {
+              const fMap = getThreadFilesMap();
+              const prevFiles = fMap.get(submitKey) || [];
+              fMap.set(submitKey, [...files, ...prevFiles]);
+            }
+            return false;
+          }
+          return true;
         },
         onFilesChange: () => {
           if (!tdBodyEl || !tdDrawer || tdDrawer.hidden || !(tdBodyEl.clientHeight > 0)) return;
@@ -5097,6 +5319,8 @@ window.__collieRegisterThread = function(__H) {
           if (__S.replyTo?.mode === "supplement" && (__S.replyTo.entry === targetMsg.id || isSuperComposerEmpty())) setReply(null);
           const excerpt = cleanSelectionQuoteText(__S.drawerReplyExcerpt);
           const tdTopic = cleanTopicText(th.topic || resolveQuoteEntryTopic(targetMsg));
+          const submitDraftKey = __S.activeThreadRoot || __S.tdDraftRoot || "";
+          const submitTopic = tdTopic || cleanTopicText((activeThreadTopic()?.root_id === submitDraftKey ? activeThreadTopic().topic : "") || _tdDraftTopic);
           const ctx = {
             targetRe: {
               entry: targetMsg.id,
@@ -5107,15 +5331,30 @@ window.__collieRegisterThread = function(__H) {
             },
             prevBranch: __S.drawerReplyTarget,
             prevExcerpt: __S.drawerReplyExcerpt,
+            submitDraftKey,
+            submitTopic,
           };
           __S.drawerReplyTarget = null;
           __S.drawerReplyExcerpt = "";
+          if (submitDraftKey) getThreadReplyMap().delete(submitDraftKey);
           return ctx;
         },
         onError: (ctx) => {
           if (ctx) {
-            __S.drawerReplyTarget = ctx.prevBranch;
-            __S.drawerReplyExcerpt = ctx.prevExcerpt || "";
+            const submitKey = resolveCurrentDraftRoot(ctx.submitDraftKey || "");
+            if (!submitKey || __S.activeThreadRoot === submitKey) {
+              if (!__S.drawerReplyTarget && !__S.drawerReplyExcerpt) {
+                __S.drawerReplyTarget = ctx.prevBranch;
+                __S.drawerReplyExcerpt = ctx.prevExcerpt || "";
+              }
+            } else if (ctx.prevBranch || ctx.prevExcerpt) {
+              if (!getThreadReplyMap().has(submitKey)) {
+                getThreadReplyMap().set(submitKey, {
+                  target: ctx.prevBranch || null,
+                  excerpt: ctx.prevExcerpt || "",
+                });
+              }
+            }
           }
           if (__S.activeThreadRoot) syncThreadDrawer();
         },

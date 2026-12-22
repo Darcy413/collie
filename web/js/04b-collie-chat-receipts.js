@@ -29,10 +29,22 @@
   }
   function writeDraftMapToStore(key, map) {
     if (typeof store === "undefined" || !map) return;
-    while (map.size > 24) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      map.delete(oldest);
+    let protectKey = "";
+    if (typeof tdDraftRoot === "string" && tdDraftRoot) {
+      if (key === "draft.threads") {
+        protectKey = tdDraftRoot;
+      } else if (key === "draft.threads.topics") {
+        for (const [k, v] of map.entries()) {
+          if (v === tdDraftRoot) protectKey = k;
+        }
+      }
+    }
+    if (map.size > 24) {
+      for (const k of [...map.keys()]) {
+        if (map.size <= 24) break;
+        if (protectKey && k === protectKey) continue;
+        map.delete(k);
+      }
     }
     const obj = {};
     let count = 0;

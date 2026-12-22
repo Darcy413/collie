@@ -1157,7 +1157,7 @@
       opts.onChange?.(form._files);
     };
     const patchProgress = (f) => {
-      if (f.removed || !f.uploading) return;
+      if (f.removed || !f.uploading || !form._files.includes(f)) return;
       const label = uploadLabelOf(f);
       const scale = progressScaleOf(f);
       const phase = f.phase;
@@ -1210,7 +1210,7 @@
       f.err = "";
       f.errTag = "";
       f.retryable = false;
-      draw();
+      if (form._files.includes(f)) draw();
       let m = machine() || "";
       let fellBackFrom = "";
       if (opts.fallbackToHubOnOffline && m && !isMachineOnline(m)) {
@@ -1328,7 +1328,7 @@
       } finally {
         if (f.abort === activeAbort) f.abort = null;
         f.uploading = false;
-        if (!f.removed) draw();
+        if (!f.removed && form._files.includes(f)) draw();
       }
     };
     const addEntries = (entries, source = "pick") => {
@@ -1904,7 +1904,7 @@
       if (input.id === "super-input" || input.id === "td-input" || input.id === "wd-input") resetCompositionGuard();
       input.value = "";
       growFn(input);
-      opts.onDraftChange?.("");
+      opts.onDraftChange?.("", ctx);
       if (keepFocusOnSend && document.activeElement !== input) {
         input.focus?.({ preventScroll: true });
       }
@@ -1918,12 +1918,15 @@
         await send(text, ctx);
         form._revokeFiles?.(files);
       } catch (err) {
-        if (draft) {
-          input.value = input.value ? draft + "\n" + input.value : draft;
-          growFn(input);
-          opts.onDraftChange?.(input.value);
+        const shouldRestoreHere = opts.onDraftRestore ? opts.onDraftRestore(draft, files, ctx) : true;
+        if (shouldRestoreHere !== false) {
+          if (draft) {
+            input.value = input.value ? draft + "\n" + input.value : draft;
+            growFn(input);
+            opts.onDraftChange?.(input.value, ctx);
+          }
+          form._restoreFiles?.(files);
         }
-        form._restoreFiles?.(files);
         opts.onError?.(ctx);
         toast(err.message, "attn", err?.toastOpts || null);
       } finally {
