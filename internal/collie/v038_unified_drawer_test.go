@@ -363,12 +363,14 @@ getEl("#live-list").dispatch("click", { target: liveWorkerTarget, button: 0 });
 assert.equal(getEl("#app").classList.contains("has-worker"), true, "clicking Collie worker in left sidebar 工作中 opens right 3-in-1 worker drawer");
 T.closeWorkerDrawer({ immediate: true });
 
-const railWorkerTarget = makeEl("rail-worker");
-railWorkerTarget.dataset.railWorker = "fix-drawer";
-railWorkerTarget.dataset.railPane = "p-w1";
-railWorkerTarget.closest = (sel) => (sel === "a.sr-agent[data-rail-pane]" ? railWorkerTarget : null);
-getEl("#rail-live").dispatch("click", { target: railWorkerTarget, button: 0 });
-assert.equal(getEl("#app").classList.contains("has-worker"), true, "clicking agent icon in collapsed 54px icon rail opens right 3-in-1 worker drawer");
+T.setSideCollapsed(true);
+assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "sidebar starts collapsed before clicking rail workers entry");
+const railWorkerTarget = makeEl("rail-workers-btn", "BUTTON");
+railWorkerTarget.closest = (sel) => (sel.includes("#rail-workers-btn") ? railWorkerTarget : null);
+getEl("#rail-live").dispatch("click", { target: railWorkerTarget, button: 0, detail: 1 });
+assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "clicking compact workers summary icon in 54px rail smoothly expands sidebar");
+getEl("#live-list").dispatch("click", { target: liveWorkerTarget, button: 0 });
+assert.equal(getEl("#app").classList.contains("has-worker"), true, "selecting worker from expanded sidebar opens right 3-in-1 worker drawer");
 
 // 2g) Left-slot coexistence at 1440px: expanding sidebar hides left-slot notebook; clicking 小本本 reopens left notebook & auto-collapses sidebar while keeping right drawer open; closing drawer restores right slot & sidebar
 assert.ok(!appSrc.includes('closeWorkerDrawer({ immediate: true });\n      if ($("#app")?.classList?.contains("has-file")) closeFilePane({ immediate: true });'), "notesBtn must not hard-cut open right drawer with immediate:true");

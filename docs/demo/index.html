@@ -147,7 +147,7 @@
       <div class="side-scroll">
         <details class="group" id="live-group" open>
           <summary data-i18n-lead="side.working"><h2>工作中 <span class="count" id="live-count"></span></h2></summary>
-          <ul class="list" id="live-list"></ul>
+          <ul class="list" id="live-list" tabindex="-1"></ul>
         </details>
         <section class="group" id="recent-group">
           <div class="recent-head" id="recent-head">
@@ -233,8 +233,13 @@
         </a>
       </div>
       <div class="sr-mid">
-        <div class="sr-sep" id="rail-live-sep" aria-hidden="true" hidden></div>
-        <div class="sr-agents" id="rail-live" role="list" data-i18n-aria="side.workingAgentsAria" aria-label="工作中的 Agent"></div>
+        <div class="sr-sep" id="rail-live-sep" aria-hidden="true"></div>
+        <div class="sr-agents" id="rail-live">
+          <button type="button" class="sr-btn sr-workers-btn" id="rail-workers-btn" aria-controls="side-full" aria-expanded="false" data-i18n-title="side.railWorkers" data-i18n-aria="side.railWorkers" title="工作中" aria-label="工作中">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.5" r="3.5"/><path d="M3 19.5v-1.2a4.8 4.8 0 0 1 4.8-4.8h2.4a4.8 4.8 0 0 1 4.8 4.8v1.2M15.8 4.3a3.3 3.3 0 0 1 0 6.4M21 19.5v-1.2a4.6 4.6 0 0 0-3.3-4.4"/></svg>
+            <span class="sr-dot" id="rail-workers-dot" aria-hidden="true" hidden></span>
+          </button>
+        </div>
       </div>
       <div class="sr-plugins" id="rail-plugins" hidden></div>
       <div class="sr-foot">

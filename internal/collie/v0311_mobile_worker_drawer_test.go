@@ -363,7 +363,7 @@ for (const w of [390, 768]) {
   T.closeThreadDrawer({ immediate: true });
 }
 
-// 2e) Tablet (768x1024) #/w/ deep route & #rail-live both open #worker-drawer
+// 2e) Tablet (768x1024) #/w/ deep route opens #worker-drawer & #rail-live expands sidebar to Worker list
 ctx.innerWidth = 768; ctx.innerHeight = 1024;
 ctx.location.hash = "#/w/fix-alpha";
 T.route();
@@ -373,12 +373,16 @@ assert.equal(getEl("#app").classList.contains("has-worker"), true, "#/w/ route o
 assert.equal(T.getActiveWorkerKey(), "fix-alpha");
 T.closeWorkerDrawer({ immediate: true });
 
-const railTarget = makeEl("rail-w", "A");
-railTarget.dataset.railWorker = "fix-beta";
-railTarget.dataset.railPane = "p-live-2";
-railTarget.closest = (sel) => (sel === "a.sr-agent[data-rail-pane]" ? railTarget : null);
-const railEv = getEl("#rail-live").dispatch("click", { target: railTarget, button: 0 });
-assert.equal(railEv.defaultPrevented, true, "#rail-live opens worker drawer even at <=1000px");
+const railTarget = makeEl("rail-workers-btn", "BUTTON");
+railTarget.closest = (sel) => (sel.includes("#rail-workers-btn") ? railTarget : null);
+const railEv = getEl("#rail-live").dispatch("click", { target: railTarget, button: 0, detail: 1 });
+assert.equal(railEv.defaultPrevented, true, "#rail-live workers summary button expands sidebar overlay at <=1000px");
+assert.equal(getEl("#app").classList.contains("side-overlay-open"), true, "tablet #rail-workers-btn opens #side-full overlay");
+const tabletSideTarget = makeEl("tablet-side-w", "A");
+tabletSideTarget.dataset.sideWorker = "fix-beta";
+tabletSideTarget.dataset.paneId = "p-live-2";
+tabletSideTarget.closest = (sel) => (sel === "a.item[data-side-worker]" ? tabletSideTarget : null);
+getEl("#live-list").dispatch("click", { target: tabletSideTarget, button: 0 });
 assert.equal(T.getActiveWorkerKey(), "fix-beta");
 
 // Clicking #wd-mp-popout closes drawer immediately and allows full-screen navigation

@@ -322,6 +322,13 @@
         );
         b.classList.toggle("active", match);
       });
+      const railWorkersBtn = $("#rail-workers-btn");
+      if (railWorkersBtn) {
+        const workersActive = !!(wantWorker || (view === "pane" && current));
+        if (railWorkersBtn.classList?.contains?.("active") !== workersActive) {
+          railWorkersBtn.classList?.toggle?.("active", workersActive);
+        }
+      }
       const wantThread = view === "collie" && activeThreadRoot ? activeThreadRoot : "";
       sideEl.querySelectorAll(".item-th-btn.active").forEach((b) => {
         if (!wantThread || b.dataset.agentThread !== wantThread) {

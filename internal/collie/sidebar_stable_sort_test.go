@@ -475,7 +475,7 @@ T.setExt(makeExt("blocked", 55));
 T.renderSide();
 
 assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), wantLiveOrder, "initial #live-list must follow created_at DESC regardless of status");
-assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), wantLiveOrder, "initial #rail-live must match created_at DESC");
+assert.ok(getEl("#rail-live").innerHTML.includes('id="rail-workers-btn"') && !getEl("#rail-live").innerHTML.includes("sr-mono"), "#rail-live renders single compact workers summary trigger");
 assert.equal(getEl("#live-count").textContent, "3/5 在跑", "#live-count still counts working/waiting/starting as busy");
 assert.deepEqual(dotStatusByHref(getEl("#live-list").innerHTML), {
   "w5:p1": "unread-done", "w3:p1": "starting", "w4:p1": "waiting", "claude-901": "blocked", "w2:p1": "working",
@@ -491,7 +491,7 @@ T.renderSide();
 
 const wantLiveWithoutW3 = ["w5:p1", "w4:p1", "claude-901", "w2:p1"];
 assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), wantLiveWithoutW3, "active/unread rows keep creation order while read-done worker w3:p1 retires from #live-list");
-assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), wantLiveWithoutW3, "active/unread rows keep creation order in #rail-live while read-done worker retires");
+assert.ok(getEl("#rail-live").innerHTML.includes('class="sr-dot working"'), "#rail-live summary trigger reflects running status dot");
 assert.equal(getEl("#live-count").textContent, "3/4 在跑");
 assert.deepEqual(dotStatusByHref(getEl("#live-list").innerHTML), {
   "w5:p1": "working", "w4:p1": "working", "claude-901": "working", "w2:p1": "unread-done",
@@ -520,8 +520,7 @@ for (const pane of ["w4:p1", "w2:p1"]) {
 }
 const w5Row3 = live3Html.match(/<li[^>]*>(?:(?!<\/li>)[\s\S])*w5%3Ap1(?:(?!<\/li>)[\s\S])*<\/li>/)?.[0] || "";
 assert.ok(/<a class="item[^"]*\bis-unread\b"/.test(w5Row3) && w5Row3.includes("unread-done") && w5Row3.includes("刚完工"), "fresh done w5 row is unread-done with 刚完工 cue: " + w5Row3);
-assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), wantLiveWithoutW3, "#rail-live must NOT jump icons when agents toggle blocked");
-assert.equal(dotStatusByHref(getEl("#rail-live").innerHTML)["w4:p1"], "blocked", "#rail-live shows blocked dot in place");
+assert.ok(getEl("#rail-live").innerHTML.includes('id="rail-workers-btn"') && getEl("#rail-live").innerHTML.includes('class="sr-dot blocked"'), "#rail-live summary trigger shows blocked semantic dot");
 assert.equal(getEl("#attention").innerHTML, "", "legacy #attention container is no longer rendered");
 
 // Unblock w4:p1 (standalone) & w3:p1 becomes working again; idle worker w2:p1 retires cleanly.

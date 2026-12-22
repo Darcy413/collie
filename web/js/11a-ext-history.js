@@ -895,6 +895,7 @@
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const EXT_STATE = new Proxy(EXT_STATE_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("ext.st." + p, t[p]) : t[p]; } });
   const LIVE_BUSY_STATUS = new Set(["working", "waiting", "starting", "retrying"]);
+  const RAIL_WORKERS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.5" r="3.5"/><path d="M3 19.5v-1.2a4.8 4.8 0 0 1 4.8-4.8h2.4a4.8 4.8 0 0 1 4.8 4.8v1.2M15.8 4.3a3.3 3.3 0 0 1 0 6.4M21 19.5v-1.2a4.6 4.6 0 0 0-3.3-4.4"/></svg>';
   const ERR_TAKEOVER_STATUS = new Set(["working", "starting", "waiting", "retrying", "blocked", "done"]);
   // Maintain the minimal dominating set (<= 5 entries sorted by created desc) per
   // normalized topic so hasNewerSameTopicTakeover answers any (name, pane_id, created)
@@ -1308,39 +1309,61 @@
     // Active pane settles straight into read-done on completion.
     if (view === "pane" && current) markPaneSeen(current);
 
-    // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
+    // Collapsed 54px Icon Rail: single compact Workers summary trigger (Scheme A, #t81896)
     const railLiveEl = $("#rail-live");
     const railSepEl = $("#rail-live-sep");
     if (railLiveEl) {
-      const railItems = [...blockedPanes, ...activeErrPanes, ...live].sort(compareLiveSession).slice(0, 10);
-      const wantSepHid = railItems.length === 0;
-      if (railSepEl && railSepEl.hidden !== wantSepHid) railSepEl.hidden = wantSepHid;
-      const monoOf = (str) => {
-        const s = String(str || "").replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/, "").trim();
-        const ch = Array.from(s)[0] || "•";
-        return /[a-z]/.test(ch) ? ch.toUpperCase() : ch;
-      };
-      const railSpecs = railItems.map((s) => {
-        if (s.pane_id) {
-          const lbl = title(s);
-          const isW = isCollieOwned(s) && s.name !== ROUTER;
-          const st = effectiveAgentStatus(s) || "idle";
-          const railSt = st === "retrying" ? "working" : st;
-          const stTxt = railSt === "blocked" ? blockedWorkerLabel(s) : STATUS_LABEL[railSt] || railSt;
-          const lastErr = st === "error" ? effectiveAgentLastError(s) : "";
-          const todoTxt = (st === "working" || st === "retrying") ? (formatSidebarTodo(s.todo)?.text || "") : "";
-          const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
-          const cls = `sr-agent${railSt === "blocked" ? " is-blocked" : railSt === "error" ? " is-error" : ""}`;
-          const html = `<a class="${cls}" role="listitem" href="#/p/${encodeURIComponent(s.pane_id)}" data-rail-pane="${esc(s.pane_id)}"${isW ? ` data-rail-worker="${esc(s.name)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(railSt)}" aria-hidden="true"></span></a>`;
-          return { key: "rp:" + s.pane_id, sig: html, html };
+      if (railSepEl && railSepEl.hidden) railSepEl.hidden = false;
+      let extBlocked = 0, runningNow = 0, waitingNow = 0, doneUnread = 0;
+      for (let i = 0; i < live.length; i++) {
+        const s = live[i];
+        const st = s.pane_id ? effectiveAgentStatus(s) : s.status;
+        if (!s.pane_id && st === "blocked") extBlocked++;
+        else if (st === "working" || st === "starting" || st === "retrying") runningNow++;
+        else if (st === "waiting") waitingNow++;
+        else if (s.pane_id && st === "done") doneUnread++;
+      }
+      const blockedTotal = blockedPanes.length + extBlocked;
+      const errTotal = activeErrPanes.length;
+      const busyTotal = runningNow + waitingNow;
+      const railDotSt = blockedTotal > 0 ? "blocked"
+        : errTotal > 0 ? "error"
+        : runningNow > 0 ? "working"
+        : waitingNow > 0 ? "waiting"
+        : doneUnread > 0 ? "done"
+        : "";
+      const tipParts = [];
+      if (busyTotal > 0) tipParts.push(tx("side.liveAllRunning", "{n} 个在跑", { n: busyTotal }));
+      if (blockedTotal > 0) tipParts.push(tx("side.liveBlockedCount", "{n} 等你", { n: blockedTotal }));
+      if (errTotal > 0) tipParts.push(tx("side.liveErrCount", "{n} 异常", { n: errTotal }));
+      if (!tipParts.length && doneUnread > 0) tipParts.push(tx("side.liveDoneCount", "{n} 刚完工", { n: doneUnread }));
+      const railTip = tipParts.length
+        ? tx("side.railWorkersTip", "工作中 · {text}", { text: tipParts.join(" · ") })
+        : tx("side.railWorkers", "工作中");
+      const sideExpanded = drawerShell().isOverlaySidebar()
+        ? !!drawerShell().sidebarOverlayOpen
+        : !drawerShell().sidebarCollapsed;
+      const expStr = sideExpanded ? "true" : "false";
+      if (railLiveEl.firstElementChild?.id === "rail-workers-btn") {
+        const railBtn = railLiveEl.firstElementChild;
+        const railDot = $("#rail-workers-dot");
+        if (railBtn.title !== railTip) railBtn.title = railTip;
+        if (railBtn.getAttribute?.("aria-label") !== railTip) railBtn.setAttribute?.("aria-label", railTip);
+        if (railBtn.getAttribute?.("aria-expanded") !== expStr) railBtn.setAttribute?.("aria-expanded", expStr);
+        if (railDot) {
+          const wantDotHid = !railDotSt;
+          if (railDot.hidden !== wantDotHid) railDot.hidden = wantDotHid;
+          const dotCls = railDotSt ? `sr-dot ${railDotSt}` : "sr-dot";
+          if (railDot.className !== dotCls) railDot.className = dotCls;
         }
-        const lbl = extName(s);
-        const st = s.status || "unknown";
-        const tip = `${lbl} · ${EXT_STATE[st] || tx("ext.st.running", "正在运行")}`;
-        const html = `<a class="sr-agent" role="listitem" href="#/x/${encodeURIComponent(s.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="sr-mono" aria-hidden="true">${esc(monoOf(lbl))}</span><span class="sr-dot ${esc(st)}" aria-hidden="true"></span></a>`;
-        return { key: "rx:" + s.id, sig: html, html };
-      });
-      patchKeyedList(railLiveEl, railSpecs, 1, $(".sr-mid"));
+      } else {
+        const dotAttr = railDotSt ? `class="sr-dot ${esc(railDotSt)}"` : 'class="sr-dot" hidden';
+        const html = `<button type="button" class="sr-btn sr-workers-btn" id="rail-workers-btn" aria-controls="side-full" aria-expanded="${expStr}" title="${esc(railTip)}" aria-label="${esc(railTip)}">${RAIL_WORKERS_SVG}<span ${dotAttr} id="rail-workers-dot" aria-hidden="true"></span></button>`;
+        if (railLiveEl._railHtml !== html) {
+          railLiveEl._railHtml = html;
+          railLiveEl.innerHTML = html;
+        }
+      }
     }
 
     const recentCntEl = $("#recent-inline-cnt");
@@ -1611,16 +1634,23 @@
     handleSideWorkerClick(ev);
   });
   $("#rail-live")?.addEventListener("click", (ev) => {
-    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
-    const a = ev.target.closest("a.sr-agent[data-rail-pane]");
-    if (!a) return;
-    const worker = a.dataset.railWorker || "";
-    const paneId = a.dataset.railPane || "";
-    if (!worker && !paneId) return;
+    if (ev.button && ev.button !== 0) return;
+    const btn = ev.target?.closest?.("#rail-workers-btn, .sr-workers-btn");
+    if (!btn) return;
     ev.preventDefault();
-    // Rail click also marks the pane seen.
-    if (paneId) markPaneSeen(paneId);
-    openWorkerFromAnywhere({ worker, paneId });
+    if (liveGroup && !liveGroup.open) {
+      liveGroup.open = true;
+      store.set("liveGroupOpen", true);
+    }
+    drawerShell().setSidebarCollapsed(false);
+    const sideScrollEl = $(".side-scroll");
+    if (sideScrollEl) sideScrollEl.scrollTop = 0;
+    else liveGroup?.scrollIntoView?.({ block: "nearest" });
+    const liveListEl = $("#live-list");
+    const focusTarget = ev.detail === 0
+      ? (liveListEl?.querySelector?.("a.item, button") || liveGroup?.querySelector?.("summary") || liveListEl)
+      : (liveListEl || liveGroup);
+    focusTarget?.focus?.({ preventScroll: true });
   });
   $("#recent-add-btn")?.addEventListener("click", (e) => {
     e.preventDefault();

@@ -214,7 +214,7 @@ const render = (agents, workers) => {
 // ── 1) Unread terminal error workers escalate prominently in 工作中 & icon rail ──
 let r = render([routerAgent, errAgent, errNoRetryAgent], [errWorker, errNoRetryWorker]);
 assert.deepEqual(hrefIds(r.live), ["w2:p1", "w4:p1"], "unread terminal error workers surface prominently in 工作中");
-assert.deepEqual(hrefIds(r.rail), ["w2:p1", "w4:p1"], "unread terminal error workers surface in collapsed icon rail");
+assert.equal(hrefIds(r.rail).length, 0, "collapsed icon rail merges workers into single summary button without per-worker links");
 assert.deepEqual(hrefIds(r.recent), [], "unread terminal error workers are not buried under 散养的");
 
 const errRow = rowOf(r.live, "w2:p1");
@@ -223,7 +223,7 @@ assert.ok(errRow.includes("item-st-badge is-error"), "terminal error row shows e
 assert.ok(errRow.includes('class="dot error"'), "terminal error row keeps red dot indicator: " + errRow);
 assert.ok(errRow.includes('<span class="sub-danger">已重试 3 次仍失败，点开查看</span>'), "exhausted error shows concise retry-exhausted cue without dumping raw English stack in subline: " + errRow);
 assert.ok(errRow.includes('title="' + ERR + '"'), "subline tooltip preserves full last_error: " + errRow);
-assert.ok(r.rail.includes("sr-agent is-error") && r.rail.includes("sr-dot error"), "collapsed icon rail highlights unread terminal error");
+assert.ok(r.rail.includes('id="rail-workers-btn"') && r.rail.includes('class="sr-dot error"'), "collapsed icon rail summary button shows semantic error dot");
 
 const errNoRetryRow = rowOf(r.live, "w4:p1");
 assert.ok(errNoRetryRow.includes('<span class="sub-danger">已中断，点开查看</span>'), "zero-retry fatal error uses concise interrupted cue: " + errNoRetryRow);
@@ -242,7 +242,7 @@ r = render([routerAgent, retryAgent], [retryWorker]);
 T.markPaneSeen("w3:p1");
 T.renderSide();
 assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w3:p1"], "retrying worker stays in 工作中");
-assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), ["w3:p1"], "retrying worker stays in icon rail");
+assert.ok(getEl("#rail-live").innerHTML.includes('id="rail-workers-btn"'), "retrying worker updates single icon rail summary trigger");
 
 const retryRow = rowOf(getEl("#live-list").innerHTML, "w3:p1");
 assert.ok(retryRow.includes("is-running") && !retryRow.includes("is-retrying"), "retrying row uses calm is-running class, not is-retrying: " + retryRow);

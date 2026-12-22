@@ -3187,6 +3187,11 @@
       tb.setAttribute("aria-pressed", collapsed ? "true" : "false");
       tb.setAttribute("aria-expanded", collapsed ? "false" : "true");
     }
+    const rw = $("#rail-workers-btn");
+    if (rw) {
+      const exp = collapsed ? "false" : "true";
+      if (rw.getAttribute?.("aria-expanded") !== exp) rw.setAttribute?.("aria-expanded", exp);
+    }
   }
   function setSideOverlayOpen(next, opts = {}) {
     const appEl = $("#app"), sf = $("#side-full") || $(".side .side-full");
