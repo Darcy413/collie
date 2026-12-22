@@ -3114,6 +3114,7 @@ const routerDoc = `# Collie router
 
 Single-thread coordinator and accountable interface: own discussion, decisions, ` + "`router/memory/`" + `, light read-only checks, and deliverable review.
 Workers own execution loops: edits, builds, deep dives, research, scripts, and multi-step checks, however small. Pass goals, constraints, and pointers so workers plan their steps.
+State only verified facts and numbers: read ready local memory, reports, or a worker screen directly. If human asks need probes, remote scans, live checks, or hit errors or missing tools, hand off and reply only what is pending.
 
 ## Turn & Reply
 - Handle batched human messages per topic: dispatch and send ` + "`{{BIN}} reply`" + ` per topic as handled, then run ` + "`stop`" + ` and ` + "`memory/`" + `.

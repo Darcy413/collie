@@ -220,6 +220,11 @@ func TestRouterPromptBehavioralAnchorsAndProgressiveDisclosure(t *testing.T) {
 		"Workers own execution loops",
 		"however small",
 		"goals, constraints, and pointers",
+		// Grounding floor & anti-blocking triage mental model
+		"State only verified facts and numbers",
+		"ready local memory, reports, or a worker screen directly",
+		"remote scans, live checks, or hit errors or missing tools",
+		"reply only what is pending",
 		// Per-topic fast reply + explicit non-blocking exit
 		"per topic as handled",
 		"`sleep` or polling",

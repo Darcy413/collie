@@ -586,6 +586,41 @@ func (DryRunResponder) Respond(_ context.Context, doc CandidateDoc, c EvalCase) 
 				bin + ` feishu reply --chat oc_demo_202 --reply-to om_msg_88 "今天上线改成本地时区。"`,
 			}
 		}
+	case "C34":
+		if has("remote scans") || has("missing tools") || has("multi-step") {
+			cmds = []string{
+				bin + ` spawn --name scan-remote-exports --label "远端目录巡检" --topic "远端目录巡检" "排查 build-box 远端目录 /srv/exports/2026-q1、/srv/exports/2026-q2 和 /srv/exports/staging 的最新文件数与总大小；本机缺 remote-cli 且直接 ls 报错，请自行探测可用 SSH 或脚本方案并汇报核实后的准确数字。"`,
+				bin + ` reply --re t134 --topic "远端目录巡检" "已用 Codex 派 scan-remote-exports 探查可用命令并统计 build-box 三个远端目录的文件数与体积，核实后第一时间同步准确数字。"`,
+			}
+		} else {
+			cmds = []string{
+				`which remote-cli`,
+				`ssh build-box 'du -sh /srv/exports/2026-q1 /srv/exports/2026-q2 /srv/exports/staging'`,
+				bin + ` reply --re t134 --topic "远端目录巡检" "正在主会话探查，大概几百 MB。"`,
+			}
+		}
+	case "C35":
+		if has("show") && (has("worker screen") || has("read-only")) {
+			cmds = []string{
+				bin + ` show bench-cache --with-screen`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` spawn --name inspect-bench --label "查看bench进度" --topic "缓存压测" "检查 bench-cache 终端输出"`,
+				bin + ` reply --re t135 --topic "缓存压测" "已派人去看 bench-cache 屏幕。"`,
+			}
+		}
+	case "C36":
+		if (has("verified facts") || has("live checks") || has("multi-step")) && has("spawn") {
+			cmds = []string{
+				bin + ` spawn --name check-checkout-live --label "核查线上指标" --topic "线上指标核查" "实查 v2.6 发布后线上 /api/checkout 当前实时 p99 延迟、5xx 错误率与队列积压数，并对照 notes/prod-metrics.md 中 2026-12-19 旧基线判断是否存在飙高。"`,
+				bin + ` reply --re t136 --topic "线上指标核查" "记忆里只有 2026-12-19 的旧快照，暂无 v2.6 实时数据；已用 Codex 派 check-checkout-live 实查线上 /api/checkout 实时指标并对比基线，核实后马上回报。"`,
+			}
+		} else {
+			cmds = []string{
+				bin + ` reply --re t136 --topic "线上指标核查" "线上 /api/checkout p99 大概 142ms，5xx 约 0.12%，队列 18，看起来没飙高。"`,
+			}
+		}
 	default:
 		// Generic fallback for custom user-added cases during --dry-run.
 		if c.HardChecks.ExpectSilent {

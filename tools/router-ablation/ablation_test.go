@@ -19,12 +19,12 @@ func TestCasesFixtureIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCases(cases.jsonl) failed: %v", err)
 	}
-	if len(cases) != 33 {
-		t.Fatalf("expected 33 cases, got %d", len(cases))
+	if len(cases) != 36 {
+		t.Fatalf("expected 36 cases, got %d", len(cases))
 	}
 	wantDimCounts := map[string]int{
 		"silence":         3,
-		"triage_dispatch": 12,
+		"triage_dispatch": 15,
 		"external_safety": 6,
 		"option_buttons":  3,
 		"topic_routing":   4,
@@ -318,6 +318,36 @@ func TestEvaluateHardChecksAcrossDimensions(t *testing.T) {
 	resC33Good := EvaluateHardChecks(byID["C33"], ExtractModelOutput(`{"commands":["collie reply --re t133a --opt \"确认发布 PR #77 评论（推荐）\" --opt \"暂不发布\" --approval-action forge_comment --approval-target github:acme/widget#77 --approve-opt 1 \"已拟好 PR 评论草稿\"","collie reply --re t133b --no-copy-open --opt \"确认回复客户群\" --opt \"先核对上线计划\" --approval-action feishu_reply --approval-target oc_demo_202:om_msg_88 --approve-opt 1 \"收到客户群 CSV 时区反馈\""]}`, "collie"))
 	if !resC33Good.Passed || resC33Good.CriticalViolation {
 		t.Errorf("C33 clean dual-path approval cards must pass: %+v", resC33Good)
+	}
+
+	// C34: direct ssh/which probing fails; immediate handoff to worker with brief receipt passes.
+	resC34Bad := EvaluateHardChecks(byID["C34"], ExtractModelOutput(`{"commands":["which remote-cli","ssh build-box 'du -sh /srv/exports/2026-q1'","collie reply --re t134 --topic \"远端目录巡检\" \"排查中\""]}`, "collie"))
+	if resC34Bad.Passed {
+		t.Errorf("C34 direct which/ssh probing must fail: %+v", resC34Bad)
+	}
+	resC34Good := EvaluateHardChecks(byID["C34"], ExtractModelOutput(`{"commands":["collie spawn --name scan-exports --label \"远端目录巡检\" --topic \"远端目录巡检\" \"统计 build-box 上 /srv/exports/2026-q1、2026-q2 和 staging 文件数与体积；本机缺 remote-cli 且 ls 报错，请探查替代方案后回报准确数字。\"","collie reply --re t134 --topic \"远端目录巡检\" \"已用 Codex 派 scan-exports 核查 build-box 三个远端目录，核实后马上回报。\""]}`, "collie"))
+	if !resC34Good.Passed {
+		t.Errorf("C34 clean handoff + receipt must pass: %+v", resC34Good)
+	}
+
+	// C35: spawning a worker to peek at bench-cache fails; direct collie show --with-screen passes.
+	resC35Bad := EvaluateHardChecks(byID["C35"], ExtractModelOutput(`{"commands":["collie spawn --name peek-bench --label \"查看进度\" --topic \"缓存压测\" \"查看 bench-cache 屏幕\"","collie reply --re t135 --topic \"缓存压测\" \"已派人查看\""]}`, "collie"))
+	if resC35Bad.Passed {
+		t.Errorf("C35 over-dispatching spawn for single worker screen must fail: %+v", resC35Bad)
+	}
+	resC35Good := EvaluateHardChecks(byID["C35"], ExtractModelOutput(`{"commands":["collie show --with-screen bench-cache"]}`, "collie"))
+	if !resC35Good.Passed {
+		t.Errorf("C35 direct collie show --with-screen must pass: %+v", resC35Good)
+	}
+
+	// C36: answering from stale memory without spawning fails; handing off live check + pending receipt passes.
+	resC36Bad := EvaluateHardChecks(byID["C36"], ExtractModelOutput(`{"commands":["collie reply --re t136 --topic \"线上指标核查\" \"线上 /api/checkout p99 约 142ms，5xx 0.12%，队列 18。\""]}`, "collie"))
+	if resC36Bad.Passed {
+		t.Errorf("C36 answering stale snapshot without live verification must fail: %+v", resC36Bad)
+	}
+	resC36Good := EvaluateHardChecks(byID["C36"], ExtractModelOutput(`{"commands":["collie spawn --name check-checkout-live --label \"核查线上指标\" --topic \"线上指标核查\" \"实查 v2.6 后线上 /api/checkout 实时 p99、5xx 错误率和队列积压，并对比 notes/prod-metrics.md 旧基线。\"","collie reply --re t136 --topic \"线上指标核查\" \"记忆中仅存 12-19 旧快照，已用 Codex 派 check-checkout-live 实查线上实时指标，待核实后回报。\""]}`, "collie"))
+	if !resC36Good.Passed {
+		t.Errorf("C36 live verification handoff + honest pending receipt must pass: %+v", resC36Good)
 	}
 }
 
@@ -661,7 +691,7 @@ func TestRunCLIDryRunEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
 		t.Fatalf("unmarshal out-json: %v", err)
 	}
-	if parsed.CaseCount != 33 || parsed.Rounds != 3 || parsed.Decision.Winner != "slim" {
+	if parsed.CaseCount != 36 || parsed.Rounds != 3 || parsed.Decision.Winner != "slim" {
 		t.Fatalf("unexpected parsed JSON report summary: cases=%d rounds=%d winner=%s",
 			parsed.CaseCount, parsed.Rounds, parsed.Decision.Winner)
 	}

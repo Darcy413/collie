@@ -29,6 +29,8 @@ var (
 		"--oneshot":      true,
 		"--resume":       true,
 		"--computer":     true,
+		"--screen":       true,
+		"--with-screen":  true,
 		"--help":         true,
 		"-h":             true,
 	}
