@@ -4307,7 +4307,12 @@
   });
   document.addEventListener("toggle", (ev) => {
     const det = ev.target;
-    if (!det || det.tagName !== "DETAILS" || !det.classList?.contains("md-fold")) return;
+    if (!det || det.tagName !== "DETAILS") return;
+    if (det.classList?.contains("reply-receipt")) {
+      if (det.open) observeThumbs(det);
+      return;
+    }
+    if (!det.classList?.contains("md-fold")) return;
     const wasProgrammatic = consumeProgrammaticToggle(det);
     const k = getRichBlockKey(det, "details", "details.md-fold");
     if (k) setRichUiState(k, !!det.open);

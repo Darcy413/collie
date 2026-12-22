@@ -296,8 +296,54 @@
     syncSpan(".rr-time");
     const oldNote = oldR.querySelector?.(".rr-custom-note");
     const newNote = newR.querySelector?.(".rr-custom-note");
-    if (oldNote && newNote && oldNote.textContent !== newNote.textContent) oldNote.textContent = newNote.textContent;
-    return { layoutChanged: false };
+    let layoutChanged = false;
+    const oldBody = oldR.querySelector?.(".rr-body");
+    const newBody = newR.querySelector?.(".rr-body");
+    const receiptMediaSig = (r) => {
+      const m = r.querySelector?.(".rr-media");
+      if (!m) return "";
+      const imgs = Array.from(m.querySelectorAll?.(".thumb[data-img]") || []).map((el) => el.dataset?.img || el.getAttribute?.("data-img") || "");
+      const files = Array.from(m.querySelectorAll?.("[data-open-file]") || []).map((el) => el.dataset?.openFile || el.getAttribute?.("data-open-file") || "");
+      return `${imgs.join("\x1f")}|${files.join("\x1f")}`;
+    };
+    const oldMedia = oldR.querySelector?.(".rr-media");
+    const newMedia = newR.querySelector?.(".rr-media");
+    const mediaChanged = !!oldMedia !== !!newMedia || receiptMediaSig(oldR) !== receiptMediaSig(newR);
+    if (!!oldNote !== !!newNote) {
+      if (oldBody && newBody) {
+        const anchor = oldBody.querySelector?.(".rr-media") || oldBody.querySelector?.(".rr-body-cap") || null;
+        if (newNote && !oldNote) {
+          oldBody.insertBefore(newNote, anchor);
+          layoutChanged = true;
+        } else if (!newNote && oldNote && oldNote.parentNode === oldBody) {
+          oldBody.removeChild(oldNote);
+          layoutChanged = true;
+        }
+      } else {
+        return null;
+      }
+    } else if (oldNote && newNote && oldNote.textContent !== newNote.textContent) {
+      oldNote.textContent = newNote.textContent;
+    }
+    if (mediaChanged) {
+      if (oldBody && newBody) {
+        const anchor = oldBody.querySelector?.(".rr-body-cap") || null;
+        if (oldMedia && newMedia && oldMedia.parentNode === oldBody) {
+          oldBody.replaceChild(newMedia, oldMedia);
+        } else if (newMedia && !oldMedia) {
+          oldBody.insertBefore(newMedia, anchor);
+        } else if (!newMedia && oldMedia && oldMedia.parentNode === oldBody) {
+          oldBody.removeChild(oldMedia);
+        }
+        if (newMedia && oldR.open && typeof observeThumbs === "function") {
+          observeThumbs(newMedia);
+        }
+        layoutChanged = true;
+      } else {
+        return null;
+      }
+    }
+    return { layoutChanged };
   }
   function patchInPlaceReplyLinkEl(hostEl, oRep, nRep) {
     if (!hostEl) return false;
@@ -1801,6 +1847,7 @@
       return {
         state: localPick.state || "picked",
         text: localPick.text || "",
+        replyText: localPick.text || "",
         at: localPick.at || "",
         sending: !!localPick.sending,
         inPlace: !!localPick.inPlace,
@@ -1808,20 +1855,21 @@
     }
     if (e.pick && e.pick.state) {
       let inPlace = !!e.pick.in_place;
-      if (!inPlace && e.pick.state === "custom" && Array.isArray(allEntries) && idx >= 0) {
-        const next = getEntryGraph(allEntries).replyByTarget.get(e.id);
-        if (next?.in_place) inPlace = true;
-      }
+      const next = Array.isArray(allEntries) && idx >= 0
+        ? getEntryGraph(allEntries).replyByTarget.get(e.id)
+        : null;
+      if (!inPlace && e.pick.state === "custom" && next?.in_place) inPlace = true;
       return {
         state: e.pick.state,
         text: e.pick.text || "",
+        replyText: next?.text || "",
         at: e.pick.at || "",
         sending: false,
         inPlace,
       };
     }
     if (dismissedLocal.has(e.id)) {
-      return { state: "dismissed", text: "", at: dismissedAt.get(e.id) || "", sending: false, inPlace: false };
+      return { state: "dismissed", text: "", replyText: "", at: dismissedAt.get(e.id) || "", sending: false, inPlace: false };
     }
     if (Array.isArray(allEntries) && idx >= 0) {
       const next = getEntryGraph(allEntries).replyByTarget.get(e.id);
@@ -1831,13 +1879,77 @@
         return {
           state: matchedOpt ? "picked" : "custom",
           text: txt,
+          replyText: next.text || "",
           at: next.at || "",
           sending: false,
           inPlace: !!next.in_place,
         };
       }
     }
-    return { state: "dismissed", text: "", at: "", sending: false, inPlace: false };
+    return { state: "dismissed", text: "", replyText: "", at: "", sending: false, inPlace: false };
+  }
+  function extractReceiptMedia(res) {
+    const imgs = [];
+    const videos = [];
+    const files = [];
+    const seen = new Set();
+    const pushFrom = (raw) => {
+      if (!raw) return;
+      if (typeof parseUserParts === "function") {
+        const parts = parseUserParts(raw);
+        for (const p of parts.imgs || []) {
+          const k = String(p || "").trim().toLowerCase();
+          if (k && !seen.has(k)) { seen.add(k); imgs.push(String(p).trim()); }
+        }
+        for (const p of parts.videos || []) {
+          const k = String(p || "").trim().toLowerCase();
+          if (k && !seen.has(k)) { seen.add(k); videos.push(String(p).trim()); }
+        }
+        for (const p of parts.files || []) {
+          const k = String(p || "").trim().toLowerCase();
+          if (k && !seen.has(k)) { seen.add(k); files.push(String(p).trim()); }
+        }
+      } else if (typeof splitUserAttachmentBlock === "function") {
+        const split = splitUserAttachmentBlock(raw);
+        for (const p of split.paths || []) {
+          const k = String(p || "").trim().toLowerCase();
+          if (!k || seen.has(k)) continue;
+          seen.add(k);
+          const isImg = typeof IMG_EXT !== "undefined" && IMG_EXT.test(p);
+          if (isImg) imgs.push(String(p).trim());
+          else files.push(String(p).trim());
+        }
+      }
+    };
+    pushFrom(res?.replyText);
+    pushFrom(res?.text);
+    const hasAny = !!(imgs.length || videos.length || files.length);
+    return { imgs, videos, files, hasAny };
+  }
+  function receiptNotePlainText(res, media) {
+    const raw = res?.text || res?.replyText || "";
+    if (!raw) return "";
+    if (typeof splitUserAttachmentBlock === "function") {
+      const split = splitUserAttachmentBlock(raw);
+      const body = String(split.body || "").trim();
+      if (body) return body;
+      if (media?.hasAny) return "";
+    }
+    const plain = threadEntryPlainText({ role: "user", text: raw }).trim();
+    if (media?.hasAny && plain === tx("collie.attachMsg", "附件消息")) return "";
+    return plain;
+  }
+  function renderReceiptMediaHtml(media) {
+    if (!media?.hasAny) return "";
+    const imgsHtml = media.imgs.length
+      ? `<span class="thumbs">${media.imgs.map((p) => thumbBtn(p, { single: false })).join("")}</span>`
+      : "";
+    const nonImgPaths = [...(media.videos || []), ...(media.files || [])];
+    const filesHtml = nonImgPaths.length
+      ? `<div class="att">${nonImgPaths.map((p) => renderUserFileChipHtml(p)).join("")}</div>`
+      : "";
+    if (!imgsHtml && !filesHtml) return "";
+    return `<div class="rr-media">${imgsHtml}${filesHtml}</div>`;
   }
   const INLINE_PILL_FIXED_W = 340;
   const DELEGATE_DECISION_MAX_RUNES = 24;
@@ -2015,7 +2127,9 @@
         const rxSig = rxInfo ? `${rxInfo.entryId}:${rxInfo.silentAck ? 1 : 0}:${rxInfo.busy ? 1 : 0}:${reactionsSig(rxInfo.reactions)}` : "";
         const colReply = allowSlot ? resolveDecisionReceiptCollieReply(e, res, allEntries, opts) : null;
         const colReplySig = colReply ? `${colReply.id}:${colReply.replyFor || ""}:${colReply.at || ""}:${colReply.summary}` : "";
-        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|ms:${slotSig}|rx:${rxSig}|cr:${colReplySig}|${optList.join("\x1e")}`;
+        const rrMedia = (res.state === "custom" && res.inPlace) ? extractReceiptMedia(res) : null;
+        const attSig = rrMedia?.hasAny ? [...rrMedia.imgs, ...rrMedia.videos, ...rrMedia.files].join("\x1f") : "";
+        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|ms:${slotSig}|rx:${rxSig}|cr:${colReplySig}|att:${attSig}|${optList.join("\x1e")}`;
       }
       return "";
     }
@@ -2069,9 +2183,11 @@
         const lbl = isSuperseded ? tx("collie.receiptSuperseded", "已被新选项顶替")
           : isDismissed ? tx("collie.receiptDismissed", "已划掉")
           : isInPlaceCustom ? "" : isCustom ? tx("collie.receiptReplied", "已文字回复") : tx("collie.receiptPicked", "已选：");
+        const rrMedia = isInPlaceCustom ? extractReceiptMedia(res) : null;
+        const summarySrc = isInPlaceCustom ? (res.text || res.replyText || "") : (res.text || "");
         const rawVal = isSuperseded ? ""
           : isDismissed ? tx("collie.receiptDismissedVal", "暂不处理")
-          : isInPlaceCustom ? receiptSummaryText(res.text) : isCustom ? "" : (res.text || "");
+          : isInPlaceCustom ? receiptSummaryText(summarySrc) : isCustom ? "" : (res.text || "");
         const val = (e.tone === "quota-switch" && curLang() === "en" && rawVal && !isDismissed && !isSuperseded && !isCustom) ? locEv(rawVal) : rawVal;
         const atStr = res.at ? hhmm(res.at) : "";
         const origHtml = optList.map((o) => {
@@ -2087,8 +2203,9 @@
         const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);
         if (justSettled) markReceiptAnimSeen(e.id);
-        const notePlain = isInPlaceCustom && res.text ? threadEntryPlainText({ role: "user", text: res.text }).trim() : "";
+        const notePlain = isInPlaceCustom ? receiptNotePlainText(res, rrMedia) : "";
         const noteHtml = notePlain ? `<div class="rr-custom-note">${esc(notePlain)}</div>` : "";
+        const mediaHtml = isInPlaceCustom ? renderReceiptMediaHtml(rrMedia) : "";
         const allowSlot = !isDismissed && !isSuperseded;
         const slotMs = allowSlot ? resolveReceiptMicroState(e, opts?.msgCtx || null) : null;
         const stateClass = isSuperseded ? " is-superseded" : isDismissed ? " is-dismissed" : isCustom ? " is-replied" : "";
@@ -2102,7 +2219,7 @@
           ? (slotMs.reason === "retrying" ? tx("collie.msgState.retryingAria", "Collie 正在重试") : tx("collie.msgState.processingAria", "Collie 正在处理"))
           : slotMs?.kind === "queued" ? userQueuedStateLabel(slotMs.reason || "") : "";
         const sumTitleAttr = sumTitle ? ` title="${esc(sumTitle)}"` : "";
-        const receiptHtml = `<details class="reply-receipt${stateClass}${msClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${msAttrs}${justSettled ? ' data-just-settled="1"' : ""}><summary${sumTitleAttr}>${ICON_RECEIPT_PAW}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
+        const receiptHtml = `<details class="reply-receipt${stateClass}${msClass}${res.sending ? " is-sending" : ""}" data-entry="${esc(e.id)}"${msAttrs}${justSettled ? ' data-just-settled="1"' : ""}><summary${sumTitleAttr}>${ICON_RECEIPT_PAW}${lblHtml}${valHtml}${atStr ? `<span class="rr-time">· ${esc(atStr)}</span>` : ""}${gotoHtml}</summary><div class="rr-body">${noteHtml}${mediaHtml}<div class="rr-body-cap">${esc(tx("collie.origOptions", "原候选选项"))}</div><div class="rr-orig-list">${origHtml}</div></div></details>`;
         const rxInfo = allowSlot ? resolveDecisionReceiptReactions(e, res, allEntries, opts) : null;
         const reactSlotHtml = rxInfo ? renderReceiptReactionSlotHtml(rxInfo.entryId, rxInfo.reactions, { silentAck: rxInfo.silentAck, busy: rxInfo.busy }) : "";
         const actionSlotHtml = receiptHasActionSlot(slotMs) ? renderReceiptActionSlotHtml(slotMs) : "";

@@ -1952,6 +1952,56 @@ html.is-idle .inplace-receipt .rr-ico {
   font-size: 12.5px; color: var(--fg-2); padding-left: 8px;
   border-left: 2px solid var(--line-2); line-height: 1.5;
 }
+.rr-media {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.rr-media .thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  max-width: 100%;
+}
+.rr-media .thumb,
+.rr-media .thumb:not(.gal-tile):not(.broken) {
+  --thumb-max-w: 112px;
+  --thumb-max-h: 112px;
+  inline-size: 84px;
+  block-size: 84px;
+  max-inline-size: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: none;
+  overflow: hidden;
+  flex: none;
+}
+.rr-media .thumb:hover { border-color: var(--line-2); }
+.rr-media .thumb:not(.gal-tile) img {
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: none;
+  object-fit: cover;
+}
+.rr-media .thumb.broken {
+  inline-size: 84px;
+  block-size: 84px;
+  min-inline-size: 84px;
+  min-block-size: 84px;
+}
+.rr-media .att {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  max-width: 100%;
+}
+.rr-media .att .snap-chip {
+  max-width: 100%;
+}
 @media (pointer: coarse) {
   .reply-receipt > summary,
   .inplace-receipt,
