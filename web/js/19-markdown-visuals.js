@@ -923,8 +923,8 @@
   function classifyMetricDelta(delta) {
     const d = String(delta || "").trim();
     if (!d) return "";
-    if (/^(?:[+↑▲↗])/.test(d)) return "is-pos";
-    if (/^(?:[-−↓▼↘])/.test(d)) return "is-neg";
+    if (/^(?:[↑▲↗]|[+]\s*[\d$¥€£])/.test(d)) return "is-pos";
+    if (/^(?:[↓▼↘]|[-−]\s*[\d$¥€£])/.test(d)) return "is-neg";
     return "";
   }
   function metricValVisualUnits(raw) {
