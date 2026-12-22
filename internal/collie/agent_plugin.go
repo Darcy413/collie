@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -452,11 +453,87 @@ func cloneEngineOverrides(m map[string]EngineLaunchOverride) map[string]EngineLa
 
 // ---------------------------------------------------------------- discovery
 
+const agentPluginCatalogCacheTTL = 10 * time.Second
+
+type agentPluginCatalogCacheEntry struct {
+	cat        AgentPluginCatalog
+	at         time.Time
+	pluginsMod int64
+	agentsMod  int64
+}
+
+var (
+	agentPluginCatalogCache = struct {
+		mu sync.RWMutex
+		by map[string]agentPluginCatalogCacheEntry
+	}{by: map[string]agentPluginCatalogCacheEntry{}}
+	agentPluginCatalogScans atomic.Int64
+)
+
+func invalidateAgentPluginCatalogCache() {
+	agentPluginCatalogCache.mu.Lock()
+	clear(agentPluginCatalogCache.by)
+	agentPluginCatalogCache.mu.Unlock()
+	localPluginIDsCache.mu.Lock()
+	clear(localPluginIDsCache.by)
+	localPluginIDsCache.mu.Unlock()
+}
+
+// discoverAgentPluginsCached returns a cached AgentPluginCatalog for collieDir
+// keyed by (cleaned dir, plugins/ mtime, agents/ mtime) with a short TTL so
+// hot worker polling does not rescan plugin manifests on every tick.
+// Callers must treat returned slices as read-only.
+func discoverAgentPluginsCached(collieDir string) AgentPluginCatalog {
+	dir := strings.TrimSpace(collieDir)
+	if dir == "" {
+		return AgentPluginCatalog{}
+	}
+	key := filepath.Clean(dir)
+	now := time.Now()
+	pMod := dirModNano(filepath.Join(key, "plugins"))
+	aMod := dirModNano(filepath.Join(key, "agents"))
+
+	agentPluginCatalogCache.mu.RLock()
+	if ent, ok := agentPluginCatalogCache.by[key]; ok &&
+		now.Sub(ent.at) < agentPluginCatalogCacheTTL &&
+		ent.pluginsMod == pMod &&
+		ent.agentsMod == aMod {
+		cat := ent.cat
+		agentPluginCatalogCache.mu.RUnlock()
+		return cat
+	}
+	agentPluginCatalogCache.mu.RUnlock()
+
+	cat := discoverAgentPluginsUncached(key)
+	agentPluginCatalogScans.Add(1)
+
+	agentPluginCatalogCache.mu.Lock()
+	if len(agentPluginCatalogCache.by) >= 64 {
+		clear(agentPluginCatalogCache.by)
+	}
+	agentPluginCatalogCache.by[key] = agentPluginCatalogCacheEntry{
+		cat:        cat,
+		at:         now,
+		pluginsMod: pMod,
+		agentsMod:  aMod,
+	}
+	agentPluginCatalogCache.mu.Unlock()
+	return cat
+}
+
 // DiscoverAgentPlugins scans <collieDir>/plugins/<id>/plugin.json (bridge kind,
 // authoritative) and <collieDir>/agents/*.json (legacy) and returns all valid
 // plugin specs plus non-fatal per-file errors. Missing directories or malformed
 // files never block Collie from starting.
 func DiscoverAgentPlugins(collieDir string) AgentPluginCatalog {
+	cat := discoverAgentPluginsCached(collieDir)
+	return AgentPluginCatalog{
+		Plugins: slices.Clone(cat.Plugins),
+		Errors:  slices.Clone(cat.Errors),
+	}
+}
+
+func discoverAgentPluginsUncached(collieDir string) AgentPluginCatalog {
 	var cat AgentPluginCatalog
 	if strings.TrimSpace(collieDir) == "" {
 		return cat
@@ -1245,7 +1322,7 @@ func (s *Server) localStandalonePlugin(id string) *AgentPluginSpec {
 	if norm == "" {
 		return nil
 	}
-	for _, p := range s.localAgentPlugins().Plugins {
+	for _, p := range discoverAgentPluginsCached(s.collieDataDir()).Plugins {
 		if !p.BuiltinOverride && p.ID == norm {
 			return p
 		}
@@ -1258,7 +1335,7 @@ func (s *Server) localBuiltinOverridePlugin(canonKind string) *AgentPluginSpec {
 	if canon, ok := kinds[norm]; ok {
 		norm = canon
 	}
-	for _, p := range s.localAgentPlugins().Plugins {
+	for _, p := range discoverAgentPluginsCached(s.collieDataDir()).Plugins {
 		if p.BuiltinOverride && p.ID == norm && p.Protocol == "tui" {
 			return p
 		}

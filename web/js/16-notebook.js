@@ -161,17 +161,15 @@
   var _collieShiftTimer = 0, _collieShiftEndCleanup = null;
 
   function isWideNotesViewport() {
-    if (innerWidth < NOTES_WIDE_MIN) return false;
-    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches && (matchMedia("(max-width: 1279px)").matches || matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches)) return false;
-    return true;
+    return getViewportSnap().wideNotes;
   }
   function isNotesDrawerMode() { return !isWideNotesViewport(); }
   function isNotebookExpanded() { return !!notesExpanded || isNotesDrawerMode(); }
-  function currentColW() { return Math.max(780, Math.min(880, 480 + innerWidth * (100 / 480))); }
+  function currentColW() { return Math.max(780, Math.min(880, 480 + vpWidth() * (100 / 480))); }
   function computeCollieShiftPx(reservePx = 280, overrideSideW) {
     if (reservePx <= 0) return 0;
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
-    const free = (Math.max(0, innerWidth - sideW) - currentColW()) / 2;
+    const free = (Math.max(0, vpWidth() - sideW) - currentColW()) / 2;
     return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
@@ -209,7 +207,7 @@
       colEl?.classList?.remove("is-collie-gliding", "is-notes-shifting");
       for (const el of els) el.style.transform = "";
     };
-    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = vpReducedMotion();
     if (!opts.immediate && !reduced && prevMode === nextMode && Math.abs(prevTarget - targetX) < 0.5 && wasActive) return;
     const changed = wasActive ? (prevMode !== nextMode || Math.abs(prevTarget - targetX) >= 0.5) : Math.abs(targetX - _collieShiftCur) >= 0.5;
     if (opts.immediate || prevMode === null || (prevMode === nextMode && Math.abs(prevTarget - targetX) < 0.5) || reduced || !els.length || !changed) {
@@ -814,7 +812,7 @@
   }
   function computeLeftNotesExitDx(sideShiftDx = 0) {
     const prevDrawerW = isDesktopDrawerViewport() ? (_lastDrawerW || drawerDefaultW(SIDE_RAIL_W)) : 0;
-    const prevStageW = Math.max(320, innerWidth - SIDE_RAIL_W - prevDrawerW);
+    const prevStageW = Math.max(320, vpWidth() - SIDE_RAIL_W - prevDrawerW);
     const prevLeft = Math.max(20, (prevStageW - NOTES_DOCK_FOOTPRINT - currentColW()) / 2);
     return sideShiftDx + (prevLeft - 16);
   }
@@ -822,7 +820,7 @@
     if (!notesPane) return;
     const prevPhase = _notesSlotPhase;
     clearNotesSlotMotion();
-    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = vpReducedMotion();
     if (reduced || !isWideNotesViewport()) return;
     const startEnter = (targetSide, delayed = false) => {
       if (!notesPane || notesPane.classList.contains("is-hidden")) { clearNotesSlotMotion(); return; }
@@ -975,7 +973,7 @@
           : -1);
     const dragMotion = notesPane._pendingDismissMotion || null;
     notesPane._pendingDismissMotion = null;
-    const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reducedMotion = vpReducedMotion();
     const slotSideSwapped = wideNotes && !drawerChanged && !wasHidden && wantOpen && (wasNotesLeft !== notesLeft);
     const leftHidingBySidebar = wideNotes && !drawerChanged && wasNotesLeft && !wasHidden && !wantOpen && !!opts.fromSidebar;
     const leftEnteringWithSideCollapse = wideNotes && !drawerChanged && wasHidden && wantOpen && notesLeft && (!!opts.fromSideCollapseRecall || (autoCollapseSide && !opts.fromDrawer));
@@ -993,7 +991,7 @@
         if (notesScrim) notesScrim.classList.add("is-drag-dismissing");
         applySheetDismissMotion(notesPane, notesScrim, dragMotion);
       }
-      const closeMs = dragMotion ? dragMotion.durationMs : (innerWidth <= 760 ? 200 : 195);
+      const closeMs = dragMotion ? dragMotion.durationMs : (vpWidth() <= 760 ? 200 : 195);
       const settleClose = (ev) => {
         if (ev && ev.target !== notesPane) return;
         if (ev && ev.propertyName && ev.propertyName !== "transform") return;
@@ -1018,10 +1016,10 @@
     if (wasHidden !== !wantOpen) {
       const openSettleMs = opts.fromDrawerClose ? 430 : (wideNotes ? 380 : 370);
       notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + openSettleMs : 0;
-      if (innerWidth <= 760 || (!wantOpen && !wideNotes)) {
+      if (vpWidth() <= 760 || (!wantOpen && !wideNotes)) {
         if (immediate || reducedMotion) { clearSheetWillChange(notesPane); if (notesScrim) clearSheetWillChange(notesScrim); }
         else {
-          const wcMs = !wantOpen ? ((dragMotion ? dragMotion.durationMs : (innerWidth <= 760 ? 200 : 195)) + 60) : 300;
+          const wcMs = !wantOpen ? ((dragMotion ? dragMotion.durationMs : (vpWidth() <= 760 ? 200 : 195)) + 60) : 300;
           promoteSheetWillChange(notesPane, "transform", wcMs);
           if (notesScrim) promoteSheetWillChange(notesScrim, "opacity", wcMs);
         }

@@ -2754,20 +2754,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     animation: cm-wk-swap 240ms ease-out both;
   }
   .working-row.say.working .wk-t {
-    color: transparent;
-    background: linear-gradient(
-      105deg,
-      var(--shimmer-base) 0%,
-      var(--shimmer-base) 38%,
-      var(--shimmer-peak) 50%,
-      var(--shimmer-base) 62%,
-      var(--shimmer-base) 100%
-    );
-    background-size: 260% 100%;
-    background-position: 115% 0;
-    -webkit-background-clip: text;
-    background-clip: text;
-    animation: cm-wk-shimmer 2100ms linear infinite;
+    color: var(--fg-2);
+    animation: cm-wk-shimmer 2200ms ease-in-out infinite;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2775,7 +2763,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .working-row.say.working .wk-t { opacity: .72; }
 }
 @media (forced-colors: active) {
-  .working-row.say.working .wk-t { color: CanvasText; background: none; }
+  .working-row.say.working .wk-t { color: CanvasText; background: none; opacity: 1; }
 }
 @keyframes cm-wk-in {
   0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
@@ -2792,9 +2780,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   to { opacity: 1; }
 }
 @keyframes cm-wk-shimmer {
-  0% { background-position: 115% 0; }
-  72% { background-position: -15% 0; }
-  100% { background-position: -15% 0; }
+  0%, 100% { opacity: .52; }
+  50% { opacity: .96; }
 }
 @media (max-width: 760px) {
   .working-row { padding: 0 16px 18px; }

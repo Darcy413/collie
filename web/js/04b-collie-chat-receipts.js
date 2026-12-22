@@ -55,16 +55,65 @@
     if (!id) return;
     if (inlineDecisionDrafts.delete(id)) persistInlineDrafts();
   }
-  function getMainComposerDraft() {
-    if (typeof store === "undefined") return "";
-    const raw = store.get("draft.main", "");
-    return typeof raw === "string" && raw.trim() ? raw.slice(0, 32768) : "";
-  }
-  function setMainComposerDraft(val) {
+  const MAIN_DRAFT_DEBOUNCE_MS = 250;
+  let _mainDraftPending = null;
+  let _mainDraftTimer = 0;
+  function writeMainComposerDraftNow(val) {
     if (typeof store === "undefined") return;
     const s = String(val || "");
     if (s.trim()) store.set("draft.main", s.slice(0, 32768));
     else store.del("draft.main");
+  }
+  function flushMainComposerDraft() {
+    if (_mainDraftTimer) {
+      clearTimeout(_mainDraftTimer);
+      _mainDraftTimer = 0;
+    }
+    if (_mainDraftPending !== null) {
+      const val = _mainDraftPending;
+      _mainDraftPending = null;
+      writeMainComposerDraftNow(val);
+    }
+  }
+  function getMainComposerDraft() {
+    if (_mainDraftPending !== null) {
+      const s = String(_mainDraftPending || "");
+      return s.trim() ? s.slice(0, 32768) : "";
+    }
+    if (typeof store === "undefined") return "";
+    const raw = store.get("draft.main", "");
+    return typeof raw === "string" && raw.trim() ? raw.slice(0, 32768) : "";
+  }
+  function setMainComposerDraft(val, opts = null) {
+    if (typeof store === "undefined") return;
+    const s = String(val || "");
+    const next = s.trim() ? s.slice(0, 32768) : "";
+    if (opts?.immediate || !next || typeof setTimeout !== "function") {
+      if (_mainDraftTimer) {
+        clearTimeout(_mainDraftTimer);
+        _mainDraftTimer = 0;
+      }
+      _mainDraftPending = null;
+      writeMainComposerDraftNow(next);
+      return;
+    }
+    _mainDraftPending = next;
+    if (_mainDraftTimer) clearTimeout(_mainDraftTimer);
+    _mainDraftTimer = setTimeout(() => {
+      _mainDraftTimer = 0;
+      const pending = _mainDraftPending;
+      _mainDraftPending = null;
+      if (pending !== null) writeMainComposerDraftNow(pending);
+    }, MAIN_DRAFT_DEBOUNCE_MS);
+  }
+  if (typeof addEventListener === "function") {
+    addEventListener("pagehide", flushMainComposerDraft);
+    addEventListener("beforeunload", flushMainComposerDraft);
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) flushMainComposerDraft();
+    });
   }
   hydrateInlineDraftsFromStore();
   const isInlineInputEl = (el) => !!(el?.dataset?.inlineInput);

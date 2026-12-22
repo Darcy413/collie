@@ -591,7 +591,7 @@ const i18nSrc = fs.readFileSync(path.join(process.argv[1], "web/i18n.js"), "utf8
 new vm.Script(appSrc, { filename: "web/app.js" });
 assert.ok(appSrc.includes("isNoSelectSubtree"), "MutationObserver ancestor filter missing");
 assert.ok(appSrc.includes("if (document.hidden && hist.length) return;"), "loadHistory hidden guard missing");
-assert.ok(appSrc.includes("if (isLoginVisible() || document.hidden) return;"), "extTimer hidden guard missing");
+assert.ok(appSrc.includes("if (isLoginVisible() || document.hidden || !isExtPollVisible()) return;"), "extTimer hidden/sidebar guard missing");
 assert.ok(appSrc.includes("if (document.hidden || view !== \"collie\") return;"), "pending queue hidden guard missing");
 assert.ok(appSrc.includes('sseParams.set("super_etag", supEtag)'), "SSE super_etag dedup missing");
 assert.ok(!appSrc.includes("await loadHubs();\n      checkUpdates();"), "cold boot must not block on await loadHubs()");

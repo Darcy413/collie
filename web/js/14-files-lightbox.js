@@ -2036,7 +2036,7 @@
     img.src = src;
     if (!cached) watchImgDecode(img, k);
   }
-  const thumbLRULimit = () => (typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches) ? 60 : 120;
+  const thumbLRULimit = () => getViewportSnap().narrow ? 60 : 120;
   function touchThumbLRU(p) {
     if (!p || !thumbs.has(p)) return;
     const v = thumbs.get(p);
@@ -3632,8 +3632,9 @@
     return { rows, aligns };
   }
   function isMobileWrappedTable(card) {
-    if (typeof innerWidth !== "number" || innerWidth > 760) return false;
-    if (innerWidth <= 520 && card?.classList?.contains?.("has-status-stack")) return true;
+    const w = vpWidth();
+    if (w <= 0 || w > 760) return false;
+    if (w <= 520 && card?.classList?.contains?.("has-status-stack")) return true;
     const cols = Number(card?.getAttribute?.("data-cols") || card?.dataset?.cols || 0);
     return cols >= 1 && cols <= 3;
   }
@@ -4153,7 +4154,8 @@
     }
     // Touch/mobile tap on headerless table toggles its floating micro-actions; tapping outside dismisses.
     const floatHost = ev.target?.closest?.(".md-table-card");
-    const isTouchLike = typeof matchMedia === "function" && (matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches);
+    const vp = getViewportSnap();
+    const isTouchLike = vp.hoverNone || vp.pointerCoarse;
     if (floatHost && isTouchLike) {
       const sel = typeof window !== "undefined" && typeof window.getSelection === "function" ? String(window.getSelection() || "") : "";
       if (!sel && !ev.target?.closest?.("a, button")) {

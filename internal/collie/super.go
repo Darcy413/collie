@@ -172,6 +172,7 @@ type workerRuntime struct {
 	workerNeedsBypassRelaunch  map[string]bool      // worker name → pane missing bypass flags; heal once idle
 	lastScreen                 map[string]screenMark
 	workerWatchdog             map[string]workerWatchdogState // worker → exponential stall-reminder backoff per working turn
+	watchdogRegexScans         atomic.Int64                   // count of full auth/quota/stale-error regex scans in watchWorker
 	transcriptsMu              sync.Mutex
 	transcripts                map[string]*transcript
 	noAgent                    map[string]time.Time              // worker → since when its pane has had no agent in it
@@ -398,10 +399,14 @@ type sayReceipt struct {
 }
 
 type screenMark struct {
-	hash  string
-	since time.Time
-	txMod time.Time
-	flag  bool
+	hash        string
+	since       time.Time
+	txMod       time.Time
+	flag        bool
+	scanAt      time.Time
+	title       string
+	paneID      string
+	workingHint bool
 }
 
 type workerWatchdogState struct {

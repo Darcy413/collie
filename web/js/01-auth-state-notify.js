@@ -1608,9 +1608,9 @@
     if (needRevalidate) {
       silentRevalidateOnResume("visible");
     }
-    if (hiddenMs >= 3000) {
-      loadExternal({ minIntervalMs: 3000 });
-      if (hiddenMs >= 9000) loadHistory({ minIntervalMs: 9000 });
+    if (hiddenMs >= 12000) {
+      loadExternal({ minIntervalMs: 12000 });
+      loadHistory({ minIntervalMs: 12000 });
     }
   });
   const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {
@@ -2345,7 +2345,7 @@
   let _supportsDisplayTransition;
   let _supportsSiblingIndex;
   function prefersReducedMotion() {
-    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return vpReducedMotion();
   }
   function supportsSiblingIndex() {
     if (_supportsSiblingIndex === undefined) {

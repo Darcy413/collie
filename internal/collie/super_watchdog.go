@@ -146,6 +146,8 @@ func (sp *Super) watchdogAt(ctx context.Context, live map[string]liveAgent, rout
 	sp.watchRouter(ctx, live, stall, routerStale, now)
 }
 
+const workerWatchdogRescanInterval = 15 * time.Second
+
 func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveAgent, stall time.Duration, now time.Time) {
 	if a.Pane == "" || (obs.paneID != "" && a.Pane != "" && obs.paneID != a.Pane) {
 		return
@@ -154,6 +156,7 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 	if err != nil {
 		return
 	}
+	h, workingHint := progressHashWithHint(res.Text)
 	sp.mu.Lock()
 	w := sp.observedWorkerLocked(obs)
 	if w == nil {
@@ -161,37 +164,49 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 		return
 	}
 	snapshot := *cloneWorker(w)
+	prevMark := sp.lastScreen[obs.name]
+	_, hasPendingWall := sp.authWallPending[obs.name]
+	skipRegexScan := h != "" &&
+		prevMark.hash == h &&
+		!hasPendingWall &&
+		!prevMark.scanAt.IsZero() &&
+		prevMark.paneID == a.Pane &&
+		prevMark.title == a.TerminalTitle &&
+		prevMark.workingHint == workingHint &&
+		!now.Before(prevMark.scanAt) &&
+		now.Sub(prevMark.scanAt) < workerWatchdogRescanInterval
 	sp.mu.Unlock()
-	lines := strings.Split(strings.ReplaceAll(res.Text, "\r\n", "\n"), "\n")
-	boundary := analyzeCollieInputBoundary(lines, sp.workerAuthDetectOptions(&snapshot))
-	start := workerRetryStart(lines, boundary)
-	if wall, ok := detectCLIAuthWallWithBoundary(lines, boundary, start); ok {
-		if sp.confirmWorkerAuthWall(obs, a.Pane, wall, now) {
-			sp.failWorkerCLIAuthWall(obs, wall)
-		}
-		return
-	}
-	tail := workerActiveDiagnosticTail(workerScreenLines(lines, boundary, start))
-	if msg, ok := workerHardQuotaLine(tail); ok {
-		// Hard quota exhaustion cannot be fixed by the CLI's built-in retries;
-		// abort early so the Router can switch to a backup engine.
-		if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
-			sp.failWorkerHardQuota(obs, msg)
-		}
-		return
-	}
-	if errInfo, ok := sp.detectWorkerStaleAPIErrorWithLines(ctx, &snapshot, res.Text, a.TerminalTitle, tail); ok {
-		if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerStaleAPIErrorRule, Reason: errInfo.Message}, now) {
-			screenHash := progressHash(res.Text)
-			sp.mu.Lock()
-			if w := sp.observedWorkerLocked(obs); w != nil {
-				sp.handleWorkerStaleWorkingErrorLocked(w, a.Pane, errInfo, screenHash, now)
+	if !skipRegexScan {
+		sp.watchdogRegexScans.Add(1)
+		lines := strings.Split(strings.ReplaceAll(res.Text, "\r\n", "\n"), "\n")
+		boundary := analyzeCollieInputBoundary(lines, sp.workerAuthDetectOptions(&snapshot))
+		start := workerRetryStart(lines, boundary)
+		if wall, ok := detectCLIAuthWallWithBoundary(lines, boundary, start); ok {
+			if sp.confirmWorkerAuthWall(obs, a.Pane, wall, now) {
+				sp.failWorkerCLIAuthWall(obs, wall)
 			}
-			sp.mu.Unlock()
+			return
 		}
-		return
+		tail := workerActiveDiagnosticTail(workerScreenLines(lines, boundary, start))
+		if msg, ok := workerHardQuotaLine(tail); ok {
+			// Hard quota exhaustion cannot be fixed by the CLI's built-in retries;
+			// abort early so the Router can switch to a backup engine.
+			if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
+				sp.failWorkerHardQuota(obs, msg)
+			}
+			return
+		}
+		if errInfo, ok := sp.detectWorkerStaleAPIErrorWithLines(ctx, &snapshot, res.Text, a.TerminalTitle, tail); ok {
+			if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerStaleAPIErrorRule, Reason: errInfo.Message}, now) {
+				sp.mu.Lock()
+				if w := sp.observedWorkerLocked(obs); w != nil {
+					sp.handleWorkerStaleWorkingErrorLocked(w, a.Pane, errInfo, h, now)
+				}
+				sp.mu.Unlock()
+			}
+			return
+		}
 	}
-	h := progressHash(res.Text)
 	txMod, hasTxMod := sp.s.workerTranscriptModTime(snapshot.Kind, firstNonEmpty(snapshot.Session, a.Session), a.Pane, workerMachineID(&snapshot), snapshot.Cwd)
 	sp.mu.Lock()
 	w = sp.observedWorkerLocked(obs)
@@ -199,7 +214,9 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 		sp.mu.Unlock()
 		return
 	}
-	delete(sp.authWallPending, obs.name)
+	if !skipRegexScan {
+		delete(sp.authWallPending, obs.name)
+	}
 	sp.observeWorkerPostReportScreenLocked(obs.name, a.Pane, res, now)
 	if sp.lastScreen == nil {
 		sp.lastScreen = map[string]screenMark{}
@@ -216,10 +233,25 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 	}
 	m := sp.lastScreen[obs.name]
 	if m.hash != h {
-		sp.lastScreen[obs.name] = screenMark{hash: h, since: now, txMod: txMod}
+		sp.lastScreen[obs.name] = screenMark{
+			hash:        h,
+			since:       now,
+			txMod:       txMod,
+			scanAt:      now,
+			paneID:      a.Pane,
+			title:       a.TerminalTitle,
+			workingHint: workingHint,
+		}
 		sp.workerWatchdog[obs.name] = ws
 		sp.mu.Unlock()
 		return
+	}
+	if !skipRegexScan {
+		m.scanAt = now
+		m.paneID = a.Pane
+		m.title = a.TerminalTitle
+		m.workingHint = workingHint
+		sp.lastScreen[obs.name] = m
 	}
 	if hasTxMod && !txMod.IsZero() {
 		if !m.txMod.IsZero() && txMod.After(m.txMod) {
@@ -1152,9 +1184,17 @@ func (sp *Super) routerNudgeGraceActiveLocked() bool {
 // moves on its own while an agent waits: the spinner line ("✻ Thinking… (3m
 // 21s · esc to interrupt)", "Working (12s • esc to interrupt)") and numbers.
 func progressHash(screen string) string {
+	h, _ := progressHashWithHint(screen)
+	return h
+}
+
+func progressHashWithHint(screen string) (string, bool) {
 	var b strings.Builder
+	hasInterruptHint := false
 	for _, l := range strings.Split(screen, "\n") {
-		if strings.Contains(strings.ToLower(l), "esc to interrupt") || strings.Contains(strings.ToLower(l), "esc to cancel") {
+		low := strings.ToLower(l)
+		if strings.Contains(low, "esc to interrupt") || strings.Contains(low, "esc to cancel") {
+			hasInterruptHint = true
 			continue
 		}
 		b.WriteString(strings.Map(func(r rune) rune {
@@ -1165,5 +1205,5 @@ func progressHash(screen string) string {
 		}, l))
 		b.WriteByte('\n')
 	}
-	return fmt.Sprintf("%x", sha1.Sum([]byte(b.String())))
+	return fmt.Sprintf("%x", sha1.Sum([]byte(b.String()))), hasInterruptHint
 }

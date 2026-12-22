@@ -156,9 +156,9 @@ for (const [name, src] of [["web/quota.css", quotaCssSrc], ["docs/demo/quota.css
 
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(
-    src.includes('matchMedia("(max-width: 1000px)").matches && !matchMedia("(max-width: 760px)").matches')
-      && src.includes('typeof innerWidth === "number" && innerWidth > 760 && innerWidth <= 1000'),
-    name + " must strictly scope isOverlaySidebarViewport to 761-1000px via CSS matchMedia with innerWidth fallback",
+    src.includes("_vpSnap.overlaySide = hasRealMQ ? (max1000 && !narrowMQ) : (w > 760 && w <= 1000);")
+      && src.includes("const isOverlaySidebarViewport = () => getViewportSnap().overlaySide;"),
+    name + " must strictly scope isOverlaySidebarViewport to 761-1000px via cached CSS matchMedia snapshot with width fallback",
   );
   assert.ok(src.includes("const sideOverlayMQLs = [];"), name + " must retain MediaQueryList references against WebKit GC");
   assert.ok(src.includes("function ensureDockedSidebarInteractive("), name + " must define ensureDockedSidebarInteractive self-healing guard");
@@ -499,7 +499,7 @@ T.setVH();
 
 // ─── 2a) iPad Landscape (1194x834, touch): DEFAULT DOCKED EXPANDED + manual collapse/expand (#t15294) ───
 assert.equal(T.isOverlaySidebarViewport(), false, "iPad landscape 1194x834 touch uses docked sidebar (NOT overlay)");
-assert.equal(T.currentSideW(), 300, "iPad landscape starts expanded at docked width (300px)");
+assert.equal(Math.round(T.currentSideW()), 299, "iPad landscape (1194px) starts expanded at CSS clamp docked width (~299px, zero offsetWidth reflow)");
 assert.equal(appEl.classList.contains("side-collapsed"), false, "iPad landscape starts expanded by default");
 assert.equal(appEl.classList.contains("side-overlay-open"), false, "iPad landscape never sets side-overlay-open");
 assert.equal(sideFull.inert, false, "iPad landscape docked .side-full is never inert");
@@ -517,7 +517,7 @@ assert.equal(T.currentSideW(), 54, "collapsed iPad landscape sidebar shrinks to 
 doc.dispatch("click", { target: sideExpandBtn, button: 0 });
 flushRAF(300);
 assert.equal(appEl.classList.contains("side-collapsed"), false, "iPad landscape manual expand restores docked sidebar");
-assert.equal(T.currentSideW(), 300, "re-expanded iPad landscape sidebar returns to 300px");
+assert.equal(Math.round(T.currentSideW()), 299, "re-expanded iPad landscape (1194px) sidebar returns to CSS clamp docked width (~299px)");
 
 // ─── 2b) iPad Portrait (820x1180, both touch & fine pointer): 54px rail + pure-GPU overlay with 0 reflow ───
 ctx.innerWidth = 820;

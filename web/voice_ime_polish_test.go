@@ -719,6 +719,7 @@ function createHarness(appSrc, opts = {}) {
     tdDrawer, tdForm, tdInput, tdSend, tdList,
     intModal, launchDlg, lightboxDlg, searchEl,
     storage, fetchCalls,
+    dispatchWin: (ev) => sandbox.dispatchEvent(ev),
     getNow: () => fakeNow,
     advanceNow: (ms) => { fakeNow += ms; },
     flushRAF: () => { const q = rafQueue.slice(); rafQueue = []; for (const r of q) r.fn(fakeNow); },
@@ -1065,7 +1066,8 @@ async function runSuite(label, appSrc) {
     inlineTa1.value = "原地评论刷新零丢字草稿\n第二行";
     inlineTa1.dispatchEvent({ type: "input", bubbles: true });
 
-    // 4) Simulate full page reload with same localStorage!
+    // 4) Simulate full page reload with same localStorage (browsers fire pagehide before unload)!
+    H1.dispatchWin({ type: "pagehide" });
     const H2 = createHarness(appSrc, { storage: makeStorage(sharedStorage.snapshot()), narrow: true, coarse: true });
     assert.equal(H2.superInput.value, "刷新前主框语音长草稿\n第二行", label + ": reload restores main composer draft verbatim");
     assert.ok(parseInt(H2.superInput.style.height, 10) > 36, label + ": reload restores main composer multiline height");

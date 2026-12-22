@@ -42,30 +42,21 @@
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
   const NOTES_DOCK_FOOTPRINT = 284;
-  const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
-  const isOverlaySidebarViewport = () => {
-    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
-      return matchMedia("(max-width: 1000px)").matches && !matchMedia("(max-width: 760px)").matches;
-    }
-    return typeof innerWidth === "number" && innerWidth > 760 && innerWidth <= 1000;
-  };
-  const isDesktopDrawerViewport = () => {
-    if (innerWidth <= THREAD_DESKTOP_MIN) return false;
-    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
-      return matchMedia(DESKTOP_DRAWER_MQ).matches;
-    }
-    return true;
-  };
+  const expandedSideW = () => Math.max(268, Math.min(300, 108 + vpWidth() * 0.16));
+  const isOverlaySidebarViewport = () => getViewportSnap().overlaySide;
+  const isDesktopDrawerViewport = () => getViewportSnap().desktopDrawer;
   const currentSideW = () => {
-    if (innerWidth <= 760) return 0;
+    const w = vpWidth();
+    if (w <= 760) return 0;
     if (isOverlaySidebarViewport()) return SIDE_RAIL_W;
-    if (innerWidth > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
-    return $(".side")?.offsetWidth || expandedSideW();
+    if (w > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
+    return expandedSideW();
   };
   const resolvedPostSideW = (preSideW = -1) => {
-    if (innerWidth <= 760) return 0;
+    const w = vpWidth();
+    if (w <= 760) return 0;
     if (isOverlaySidebarViewport()) return SIDE_RAIL_W;
-    if (innerWidth > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
+    if (w > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
     if (typeof preSideW === "number" && preSideW > SIDE_RAIL_W + 1) return preSideW;
     return expandedSideW();
   };
@@ -87,16 +78,16 @@
   };
   const drawerAvail = (overrideSideW) => {
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
-    return Math.max(480, innerWidth - sideW);
+    return Math.max(480, vpWidth() - sideW);
   };
   const drawerDefaultW = (overrideSideW) => {
     const avail = drawerAvail(overrideSideW);
-    const std = Math.round(Math.min(540, Math.max(440, innerWidth * 0.34)));
+    const std = Math.round(Math.min(540, Math.max(440, vpWidth() * 0.34)));
     return Math.max(360, Math.min(std, avail - 340));
   };
   const drawerWideW = (overrideSideW) => {
     const avail = drawerAvail(overrideSideW);
-    const minMain = innerWidth >= 1400 ? 340 : 320;
+    const minMain = vpWidth() >= 1400 ? 340 : 320;
     const target = Math.round(avail * 0.50);
     const maxSafe = Math.max(480, avail - minMain);
     return Math.min(Math.max(540, target), maxSafe);
@@ -3224,6 +3215,7 @@
       setA("aria-label", ov && want ? tx("side.primaryNav", "主导航") : null);
     }
     appEl.classList.toggle("side-overlay-open", want);
+    if (want && booted && !document.hidden) setTimeout(() => { if (booted && !document.hidden && sideOverlayOpen) loadExternal({ minIntervalMs: 12000 }); }, 0);
     if (!want && typeof closeSidePluginsPop === "function") closeSidePluginsPop();
     if (!want && typeof closeHubSwitchPop === "function") closeHubSwitchPop();
     if (ov) syncSideToggleAria(!want);
@@ -3407,6 +3399,7 @@
       syncSideToggleAria(want);
     }
     if (prevCollapsed === want && !opts.force) return;
+    if (!want && !opts.skipPersist && booted && !document.hidden) setTimeout(() => { if (booted && !document.hidden && !sideCollapsed) loadExternal({ minIntervalMs: 12000 }); }, 0);
     if (typeof closeSidePluginsPop === "function") closeSidePluginsPop();
     if (typeof closeHubSwitchPop === "function") closeHubSwitchPop();
 

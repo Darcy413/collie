@@ -414,7 +414,7 @@ function createEnv(width = 1916, height = 984) {
   T.syncNotebookVisibility();
   assert.equal(T.getNotesOpen(), true, "notes pane opens");
   assert.equal(readsAfterWrite, 0, "notes open must read sideW BEFORE mutating has-notes/collie-has-notes (0 forced reflows)");
-  assert.ok(sideEl._offsetWReads > origReads, "sideW was pre-measured once before mutation");
+  assert.equal(sideEl._offsetWReads, origReads, "sideW is computed mathematically from viewport snapshot with 0 .side.offsetWidth reads");
   assert.ok(getEl("#notes-pane")._slideSettleAt > 5000, "desktop notes open arms _slideSettleAt to defer async notebook re-render mid-glide");
   assert.equal(thHtmlWrites, 1, "first threads render writes innerHTML once");
   drainGlide();

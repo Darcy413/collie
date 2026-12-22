@@ -1851,6 +1851,7 @@
     input.addEventListener("compositionend", syncAfterTextChange);
     if (opts.routerTyping) {
       input.addEventListener("blur", () => {
+        if (typeof flushMainComposerDraft === "function") flushMainComposerDraft();
         if (!String(input.value || "").trim() && !hasUploading()) pulseSuperTyping({ hasDraft: false, uploading: false });
       });
     }
@@ -3192,6 +3193,7 @@
   }
   let orientSettleUntil = 0, orientSyncRAF = 0, orientSyncTimer1 = 0, orientSyncTimer2 = 0;
   function setVH() {
+    refreshViewportSnap();
     const v = window.visualViewport, isN = narrow();
     const appEl = $("#app");
     const nextVHNum = Math.round(v ? v.height : innerHeight);
@@ -3971,9 +3973,20 @@
     loadIdentity();
     if (typeof loadUIPrefs === "function" && !uiPrefsSynced) loadUIPrefs();
     loadPeerAvatarMap();
-    // The hub answers the list from its own copy, so this is cheap.
+    // Poll external sessions / history only while visible and the sidebar (or ext view) is actually open.
+    const isExtPollVisible = () => {
+      if (view === "ext") return true;
+      const w = vpWidth();
+      if (w <= 760) return !document.body?.classList?.contains("show-main");
+      if (isOverlaySidebarViewport()) return !!sideOverlayOpen;
+      return !sideCollapsed && !$("#app")?.classList?.contains("side-collapsed");
+    };
     let tick = 0;
-    extTimer = setInterval(() => { if (isLoginVisible() || document.hidden) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
+    extTimer = setInterval(() => {
+      if (isLoginVisible() || document.hidden || !isExtPollVisible()) return;
+      loadExternal();
+      if (++tick % 3 === 0) loadHistory();
+    }, 12000);
     offerLocalApp();
     if (pendingPeerInvite) {
       const rawInv = pendingPeerInvite;
@@ -4681,10 +4694,25 @@
     };
     const setOpenState = (container, btns, open, roving = false) => {
       if (!container) return;
-      container.classList?.toggle?.("is-open", !!open);
-      container.setAttribute?.("aria-hidden", open ? "false" : "true");
-      if ("inert" in container) container.inert = !open;
-      btns.forEach((b, i) => b.setAttribute?.("tabindex", !open ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0")));
+      const want = !!open;
+      const wantAria = want ? "false" : "true";
+      const curOpen = !!container.classList?.contains?.("is-open");
+      const curAria = container.getAttribute?.("aria-hidden");
+      const hasInert = "inert" in container;
+      const inertMatch = !hasInert || !!container.inert === !want;
+      let btnsOk = true;
+      for (let i = 0; i < btns.length; i++) {
+        const wantTab = !want ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0");
+        if (btns[i]?.getAttribute?.("tabindex") !== wantTab) { btnsOk = false; break; }
+      }
+      if (curOpen === want && curAria === wantAria && inertMatch && btnsOk) return;
+      if (curOpen !== want) container.classList?.toggle?.("is-open", want);
+      if (curAria !== wantAria) container.setAttribute?.("aria-hidden", wantAria);
+      if (hasInert && !!container.inert !== !want) container.inert = !want;
+      btns.forEach((b, i) => {
+        const wantTab = !want ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0");
+        if (b?.getAttribute?.("tabindex") !== wantTab) b.setAttribute?.("tabindex", wantTab);
+      });
     };
     const isAnyOpen = () => !!(pop?.classList?.contains("is-open") || mainBar?.classList?.contains("is-open") || tdBar?.classList?.contains("is-open"));
     const hideDesktopPop = () => setOpenState(pop, popBtns, false, true);
@@ -5062,8 +5090,10 @@
       if (!isTouchMode()) scheduleEval();
     }, { capture: true });
     document.addEventListener("keyup", (ev) => {
-      if (isTouchMode()) return;
       if (!ev || ev.key === "Escape") return;
+      const aeTag = document.activeElement?.tagName;
+      if ((aeTag === "INPUT" || aeTag === "TEXTAREA") && !isAnyOpen() && !activeTarget && !pendingTarget) return;
+      if (isTouchMode()) return;
       if (ev.key === "Shift" || ev.key.startsWith("Arrow") || ev.key === "Home" || ev.key === "End" || ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === "a")) {
         scheduleEval();
       }
@@ -5077,6 +5107,22 @@
       ev.preventDefault();
     });
     document.addEventListener("selectionchange", () => {
+      if (!isAnyOpen() && !activeTarget && !pendingTarget) {
+        const aeTag = document.activeElement?.tagName;
+        if (aeTag === "INPUT" || aeTag === "TEXTAREA") {
+          if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; }
+          if (evalRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(evalRAF); evalRAF = 0; }
+          if (dismissedKey) dismissedKey = "";
+          return;
+        }
+        const sel = window.getSelection?.();
+        if (!sel || sel.isCollapsed) {
+          if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; }
+          if (evalRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(evalRAF); evalRAF = 0; }
+          if (dismissedKey) dismissedKey = "";
+          return;
+        }
+      }
       if (isTouchMode()) {
         clearTimeout(touchTimer);
         touchTimer = 0;
@@ -5459,24 +5505,39 @@
 
   function closeSuperCiteSuggest(opts = null) {
     const wasOpen = citeSuggestState.open;
+    if (opts?.dismissAt != null) citeSuggestState.dismissedHashPos = opts.dismissAt;
+    if (opts?.clearDismiss) citeSuggestState.dismissedHashPos = -1;
+    if (!wasOpen) {
+      citeSuggestState.trigger = null;
+      if (citeSuggestState.activeMenuKind === "cite") citeSuggestState.activeMenuKind = "";
+      const pop = $("#cite-suggest");
+      if (pop && (!pop.hidden || pop.childNodes?.length)) {
+        if (!pop.hidden) pop.hidden = true;
+        if (pop.childNodes?.length) pop.replaceChildren?.();
+      }
+      const inp = $("#super-input");
+      if (inp) {
+        if (inp.getAttribute?.("aria-expanded") === "true") inp.setAttribute?.("aria-expanded", "false");
+        if (inp.getAttribute?.("aria-activedescendant") != null) inp.removeAttribute?.("aria-activedescendant");
+      }
+      return false;
+    }
     citeSuggestState.open = false;
     citeSuggestState.items = [];
     citeSuggestState.activeIdx = 0;
-    if (opts?.dismissAt != null) citeSuggestState.dismissedHashPos = opts.dismissAt;
-    if (opts?.clearDismiss) citeSuggestState.dismissedHashPos = -1;
     citeSuggestState.trigger = null;
     if (citeSuggestState.activeMenuKind === "cite") citeSuggestState.activeMenuKind = "";
     const pop = $("#cite-suggest");
     if (pop) {
-      pop.hidden = true;
-      pop.replaceChildren?.();
+      if (!pop.hidden) pop.hidden = true;
+      if (pop.childNodes?.length) pop.replaceChildren?.();
     }
     const inp = $("#super-input");
     if (inp) {
-      inp.setAttribute?.("aria-expanded", "false");
-      inp.removeAttribute?.("aria-activedescendant");
+      if (inp.getAttribute?.("aria-expanded") !== "false") inp.setAttribute?.("aria-expanded", "false");
+      if (inp.getAttribute?.("aria-activedescendant") != null) inp.removeAttribute?.("aria-activedescendant");
     }
-    return wasOpen;
+    return true;
   }
 
   function updateCiteSuggestActiveDOM(opts = null) {
@@ -5593,27 +5654,31 @@
     const inp = $("#super-input");
     if (!inp) return false;
     if (view !== "collie") {
-      closeSuperCiteSuggest({ clearDismiss: true });
+      if (citeSuggestState.open || citeSuggestState.dismissedHashPos !== -1) closeSuperCiteSuggest({ clearDismiss: true });
       return false;
     }
     const ime = inp._imeTracker;
     if (!opts?.force && (ime?.composing || superComposing)) {
       return isSuperCiteSuggestOpen();
     }
-    if (isCompetingSlashMenuOpen(inp)) {
-      closeSuperCiteSuggest();
+    const val = String(inp.value || "");
+    if (!val.includes("#")) {
+      if (citeSuggestState.open || citeSuggestState.dismissedHashPos !== -1) closeSuperCiteSuggest({ clearDismiss: true });
       return false;
     }
-    const val = String(inp.value || "");
     const caretStart = typeof inp.selectionStart === "number" ? inp.selectionStart : val.length;
     const caretEnd = typeof inp.selectionEnd === "number" ? inp.selectionEnd : caretStart;
     const trig = extractHashCiteTrigger(val, caretStart, caretEnd);
     if (!trig) {
-      closeSuperCiteSuggest({ clearDismiss: true });
+      if (citeSuggestState.open || citeSuggestState.dismissedHashPos !== -1) closeSuperCiteSuggest({ clearDismiss: true });
+      return false;
+    }
+    if (isCompetingSlashMenuOpen(inp)) {
+      if (citeSuggestState.open) closeSuperCiteSuggest();
       return false;
     }
     if (citeSuggestState.dismissedHashPos === trig.start) {
-      closeSuperCiteSuggest();
+      if (citeSuggestState.open) closeSuperCiteSuggest();
       return false;
     }
     citeSuggestState.dismissedHashPos = -1;

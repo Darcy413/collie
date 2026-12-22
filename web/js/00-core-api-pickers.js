@@ -8,10 +8,96 @@
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
     del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
   };
-  const narrow = () => matchMedia("(max-width: 760px)").matches;
-  const isCoarsePrimary = () => typeof matchMedia === "function"
-    && (matchMedia("(pointer: coarse)").matches
-      || (matchMedia("(hover: none)").matches && matchMedia("(any-pointer: coarse)").matches));
+  const _VP_DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";
+  const _VP_NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
+  const _vpBrowser = typeof Window === "function" && typeof window !== "undefined" && window instanceof Window;
+  const _vpMQL = {};
+  const _vpMQLList = [];
+  const _vpSnap = {
+    vw: 0, vh: 0,
+    hasRealMQ: false,
+    narrow: false,
+    max1000: false,
+    max1279: false,
+    desktopDrawerMQ: false,
+    hoverNone: false,
+    pointerCoarse: false,
+    anyPointerCoarse: false,
+    reducedMotion: false,
+    wideNotes: false,
+    desktopDrawer: false,
+    overlaySide: false,
+    coarsePrimary: false,
+    ready: false,
+  };
+  function _readVpMQ(key, q) {
+    if (typeof matchMedia !== "function") return false;
+    try {
+      if (_vpBrowser) {
+        let mql = _vpMQL[key];
+        if (!mql) {
+          mql = matchMedia(q);
+          if (!mql) return false;
+          _vpMQL[key] = mql;
+          _vpMQLList.push(mql);
+          if (typeof mql.addEventListener === "function") mql.addEventListener("change", refreshViewportSnap);
+          else if (typeof mql.addListener === "function") mql.addListener(refreshViewportSnap);
+        }
+        return !!mql.matches;
+      }
+      return !!matchMedia(q)?.matches;
+    } catch { return false; }
+  }
+  function refreshViewportSnap() {
+    const rawW = typeof window !== "undefined" ? window.innerWidth : (typeof innerWidth !== "undefined" ? innerWidth : 0);
+    const rawH = typeof window !== "undefined" ? window.innerHeight : (typeof innerHeight !== "undefined" ? innerHeight : 0);
+    const w = typeof rawW === "number" ? rawW : 0;
+    const h = typeof rawH === "number" ? rawH : 0;
+    const hasRealMQ = _readVpMQ("min1", "(min-width: 1px)");
+    const narrowMQ = _readVpMQ("max760", "(max-width: 760px)");
+    const max1000 = _readVpMQ("max1000", "(max-width: 1000px)");
+    const max1279 = _readVpMQ("max1279", "(max-width: 1279px)");
+    const desktopDrawerMQ = _readVpMQ("desktopDrawer", _VP_DESKTOP_DRAWER_MQ);
+    const hoverNone = _readVpMQ("hoverNone", "(hover: none)");
+    const pointerCoarse = _readVpMQ("pointerCoarse", "(pointer: coarse)");
+    const anyPointerCoarse = _readVpMQ("anyPointerCoarse", "(any-pointer: coarse)");
+    const reducedMotion = _readVpMQ("reducedMotion", "(prefers-reduced-motion: reduce)");
+    if (_vpBrowser) _readVpMQ("notesWide", _VP_NOTES_WIDE_MQ);
+    _vpSnap.vw = w;
+    _vpSnap.vh = h;
+    _vpSnap.hasRealMQ = hasRealMQ;
+    _vpSnap.narrow = narrowMQ;
+    _vpSnap.max1000 = max1000;
+    _vpSnap.max1279 = max1279;
+    _vpSnap.desktopDrawerMQ = desktopDrawerMQ;
+    _vpSnap.hoverNone = hoverNone;
+    _vpSnap.pointerCoarse = pointerCoarse;
+    _vpSnap.anyPointerCoarse = anyPointerCoarse;
+    _vpSnap.reducedMotion = reducedMotion;
+    _vpSnap.wideNotes = w >= 1280 && !(hasRealMQ && (max1279 || hoverNone || pointerCoarse));
+    _vpSnap.desktopDrawer = w > 1280 && (hasRealMQ ? desktopDrawerMQ : true);
+    _vpSnap.overlaySide = hasRealMQ ? (max1000 && !narrowMQ) : (w > 760 && w <= 1000);
+    _vpSnap.coarsePrimary = pointerCoarse || (hoverNone && anyPointerCoarse);
+    _vpSnap.ready = true;
+    return _vpSnap;
+  }
+  function getViewportSnap() {
+    if (!_vpBrowser || !_vpSnap.ready) return refreshViewportSnap();
+    return _vpSnap;
+  }
+  const vpWidth = () => getViewportSnap().vw;
+  const vpHeight = () => getViewportSnap().vh;
+  const vpReducedMotion = () => getViewportSnap().reducedMotion;
+  if (_vpBrowser) {
+    refreshViewportSnap();
+    if (typeof addEventListener === "function") {
+      addEventListener("resize", refreshViewportSnap, { passive: true });
+      addEventListener("orientationchange", refreshViewportSnap, { passive: true });
+    }
+    try { window.visualViewport?.addEventListener?.("resize", refreshViewportSnap, { passive: true }); } catch {}
+  }
+  const narrow = () => getViewportSnap().narrow;
+  const isCoarsePrimary = () => getViewportSnap().coarsePrimary;
   const shouldAutoFocusInput = () => !narrow() && !isCoarsePrimary();
   const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", "windows-codex": "Windows Codex", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

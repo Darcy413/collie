@@ -154,7 +154,7 @@
       if (superInp) {
         superInp.value = idea;
         grow(superInp);
-        setMainComposerDraft(idea);
+        setMainComposerDraft(idea, { immediate: true });
         $("#super-composer")?._syncComposerUI?.();
         superInp.focus();
       }
@@ -2583,6 +2583,7 @@
     },
     beforeSend: () => {
       if (typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
+      if (typeof flushMainComposerDraft === "function") flushMainComposerDraft();
       const re = replyTo;
       const sc = view === "collie" ? viewScroller("collie") : null;
       const nearBot = !re?.entry || (!anchorWin && isCollieNearBottom(sc));

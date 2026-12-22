@@ -34,7 +34,11 @@ func writeLocalPluginMeta(dir string, meta LocalPluginMeta) error {
 		return err
 	}
 	b = append(b, '\n')
-	return writeFileAtomic0600(filepath.Join(dir, ".meta.json"), b)
+	if err := writeFileAtomic0600(filepath.Join(dir, ".meta.json"), b); err != nil {
+		return err
+	}
+	invalidateAgentPluginCatalogCache()
+	return nil
 }
 
 func writeFileAtomic0600(path string, data []byte) error {

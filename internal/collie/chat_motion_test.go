@@ -76,7 +76,8 @@ assert.ok(!/@keyframes\s+cm-[a-z-]+\s*\{[^}]*(?:height|max-height|margin|padding
 assert.ok(!/#super-thread\s*>\s*\.(?:say|mine|event)[^{]*\{[^}]*content-visibility:\s*auto/.test(cssSrc), "must never apply content-visibility: auto to #super-thread direct rows");
 
 // 1c) Thinking shimmer + background/idle pause + reduced-motion fallback
-assert.ok(cssSrc.includes("animation: cm-wk-shimmer 2100ms linear infinite;"), "thinking shimmer must run 2.1s linear monochrome sweep");
+assert.ok(cssSrc.includes("animation: cm-wk-shimmer 2200ms ease-in-out infinite;"), "thinking shimmer must run GPU-composited opacity breathing");
+assert.ok(!/@keyframes\s+cm-wk-shimmer\s*\{[\s\S]*?background-position/.test(cssSrc), "cm-wk-shimmer must not animate non-composited background-position");
 assert.ok(cssSrc.includes("--shimmer-base: #8e8e88;") && cssSrc.includes("--shimmer-peak: #111111;"), "light theme monochrome shimmer tokens");
 assert.ok(cssSrc.includes("--shimmer-base: #7a7a75;") && cssSrc.includes("--shimmer-peak: #f2f2ef;"), "dark theme monochrome shimmer tokens");
 assert.ok(cssSrc.includes("html.is-bg .working-row .wk-t") && cssSrc.includes("html.is-idle .working-row .wk-t"), "shimmer must remain paused in background/idle tabs");

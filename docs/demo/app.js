@@ -11,10 +11,96 @@
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
     del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
   };
-  const narrow = () => matchMedia("(max-width: 760px)").matches;
-  const isCoarsePrimary = () => typeof matchMedia === "function"
-    && (matchMedia("(pointer: coarse)").matches
-      || (matchMedia("(hover: none)").matches && matchMedia("(any-pointer: coarse)").matches));
+  const _VP_DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";
+  const _VP_NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
+  const _vpBrowser = typeof Window === "function" && typeof window !== "undefined" && window instanceof Window;
+  const _vpMQL = {};
+  const _vpMQLList = [];
+  const _vpSnap = {
+    vw: 0, vh: 0,
+    hasRealMQ: false,
+    narrow: false,
+    max1000: false,
+    max1279: false,
+    desktopDrawerMQ: false,
+    hoverNone: false,
+    pointerCoarse: false,
+    anyPointerCoarse: false,
+    reducedMotion: false,
+    wideNotes: false,
+    desktopDrawer: false,
+    overlaySide: false,
+    coarsePrimary: false,
+    ready: false,
+  };
+  function _readVpMQ(key, q) {
+    if (typeof matchMedia !== "function") return false;
+    try {
+      if (_vpBrowser) {
+        let mql = _vpMQL[key];
+        if (!mql) {
+          mql = matchMedia(q);
+          if (!mql) return false;
+          _vpMQL[key] = mql;
+          _vpMQLList.push(mql);
+          if (typeof mql.addEventListener === "function") mql.addEventListener("change", refreshViewportSnap);
+          else if (typeof mql.addListener === "function") mql.addListener(refreshViewportSnap);
+        }
+        return !!mql.matches;
+      }
+      return !!matchMedia(q)?.matches;
+    } catch { return false; }
+  }
+  function refreshViewportSnap() {
+    const rawW = typeof window !== "undefined" ? window.innerWidth : (typeof innerWidth !== "undefined" ? innerWidth : 0);
+    const rawH = typeof window !== "undefined" ? window.innerHeight : (typeof innerHeight !== "undefined" ? innerHeight : 0);
+    const w = typeof rawW === "number" ? rawW : 0;
+    const h = typeof rawH === "number" ? rawH : 0;
+    const hasRealMQ = _readVpMQ("min1", "(min-width: 1px)");
+    const narrowMQ = _readVpMQ("max760", "(max-width: 760px)");
+    const max1000 = _readVpMQ("max1000", "(max-width: 1000px)");
+    const max1279 = _readVpMQ("max1279", "(max-width: 1279px)");
+    const desktopDrawerMQ = _readVpMQ("desktopDrawer", _VP_DESKTOP_DRAWER_MQ);
+    const hoverNone = _readVpMQ("hoverNone", "(hover: none)");
+    const pointerCoarse = _readVpMQ("pointerCoarse", "(pointer: coarse)");
+    const anyPointerCoarse = _readVpMQ("anyPointerCoarse", "(any-pointer: coarse)");
+    const reducedMotion = _readVpMQ("reducedMotion", "(prefers-reduced-motion: reduce)");
+    if (_vpBrowser) _readVpMQ("notesWide", _VP_NOTES_WIDE_MQ);
+    _vpSnap.vw = w;
+    _vpSnap.vh = h;
+    _vpSnap.hasRealMQ = hasRealMQ;
+    _vpSnap.narrow = narrowMQ;
+    _vpSnap.max1000 = max1000;
+    _vpSnap.max1279 = max1279;
+    _vpSnap.desktopDrawerMQ = desktopDrawerMQ;
+    _vpSnap.hoverNone = hoverNone;
+    _vpSnap.pointerCoarse = pointerCoarse;
+    _vpSnap.anyPointerCoarse = anyPointerCoarse;
+    _vpSnap.reducedMotion = reducedMotion;
+    _vpSnap.wideNotes = w >= 1280 && !(hasRealMQ && (max1279 || hoverNone || pointerCoarse));
+    _vpSnap.desktopDrawer = w > 1280 && (hasRealMQ ? desktopDrawerMQ : true);
+    _vpSnap.overlaySide = hasRealMQ ? (max1000 && !narrowMQ) : (w > 760 && w <= 1000);
+    _vpSnap.coarsePrimary = pointerCoarse || (hoverNone && anyPointerCoarse);
+    _vpSnap.ready = true;
+    return _vpSnap;
+  }
+  function getViewportSnap() {
+    if (!_vpBrowser || !_vpSnap.ready) return refreshViewportSnap();
+    return _vpSnap;
+  }
+  const vpWidth = () => getViewportSnap().vw;
+  const vpHeight = () => getViewportSnap().vh;
+  const vpReducedMotion = () => getViewportSnap().reducedMotion;
+  if (_vpBrowser) {
+    refreshViewportSnap();
+    if (typeof addEventListener === "function") {
+      addEventListener("resize", refreshViewportSnap, { passive: true });
+      addEventListener("orientationchange", refreshViewportSnap, { passive: true });
+    }
+    try { window.visualViewport?.addEventListener?.("resize", refreshViewportSnap, { passive: true }); } catch {}
+  }
+  const narrow = () => getViewportSnap().narrow;
+  const isCoarsePrimary = () => getViewportSnap().coarsePrimary;
   const shouldAutoFocusInput = () => !narrow() && !isCoarsePrimary();
   const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", "windows-codex": "Windows Codex", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -5192,9 +5278,9 @@
     if (needRevalidate) {
       silentRevalidateOnResume("visible");
     }
-    if (hiddenMs >= 3000) {
-      loadExternal({ minIntervalMs: 3000 });
-      if (hiddenMs >= 9000) loadHistory({ minIntervalMs: 9000 });
+    if (hiddenMs >= 12000) {
+      loadExternal({ minIntervalMs: 12000 });
+      loadHistory({ minIntervalMs: 12000 });
     }
   });
   const bindResumeEv = (name, guard) => addEventListener(name, (ev) => {
@@ -5929,7 +6015,7 @@
   let _supportsDisplayTransition;
   let _supportsSiblingIndex;
   function prefersReducedMotion() {
-    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return vpReducedMotion();
   }
   function supportsSiblingIndex() {
     if (_supportsSiblingIndex === undefined) {
@@ -13995,16 +14081,65 @@
     if (!id) return;
     if (inlineDecisionDrafts.delete(id)) persistInlineDrafts();
   }
-  function getMainComposerDraft() {
-    if (typeof store === "undefined") return "";
-    const raw = store.get("draft.main", "");
-    return typeof raw === "string" && raw.trim() ? raw.slice(0, 32768) : "";
-  }
-  function setMainComposerDraft(val) {
+  const MAIN_DRAFT_DEBOUNCE_MS = 250;
+  let _mainDraftPending = null;
+  let _mainDraftTimer = 0;
+  function writeMainComposerDraftNow(val) {
     if (typeof store === "undefined") return;
     const s = String(val || "");
     if (s.trim()) store.set("draft.main", s.slice(0, 32768));
     else store.del("draft.main");
+  }
+  function flushMainComposerDraft() {
+    if (_mainDraftTimer) {
+      clearTimeout(_mainDraftTimer);
+      _mainDraftTimer = 0;
+    }
+    if (_mainDraftPending !== null) {
+      const val = _mainDraftPending;
+      _mainDraftPending = null;
+      writeMainComposerDraftNow(val);
+    }
+  }
+  function getMainComposerDraft() {
+    if (_mainDraftPending !== null) {
+      const s = String(_mainDraftPending || "");
+      return s.trim() ? s.slice(0, 32768) : "";
+    }
+    if (typeof store === "undefined") return "";
+    const raw = store.get("draft.main", "");
+    return typeof raw === "string" && raw.trim() ? raw.slice(0, 32768) : "";
+  }
+  function setMainComposerDraft(val, opts = null) {
+    if (typeof store === "undefined") return;
+    const s = String(val || "");
+    const next = s.trim() ? s.slice(0, 32768) : "";
+    if (opts?.immediate || !next || typeof setTimeout !== "function") {
+      if (_mainDraftTimer) {
+        clearTimeout(_mainDraftTimer);
+        _mainDraftTimer = 0;
+      }
+      _mainDraftPending = null;
+      writeMainComposerDraftNow(next);
+      return;
+    }
+    _mainDraftPending = next;
+    if (_mainDraftTimer) clearTimeout(_mainDraftTimer);
+    _mainDraftTimer = setTimeout(() => {
+      _mainDraftTimer = 0;
+      const pending = _mainDraftPending;
+      _mainDraftPending = null;
+      if (pending !== null) writeMainComposerDraftNow(pending);
+    }, MAIN_DRAFT_DEBOUNCE_MS);
+  }
+  if (typeof addEventListener === "function") {
+    addEventListener("pagehide", flushMainComposerDraft);
+    addEventListener("beforeunload", flushMainComposerDraft);
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) flushMainComposerDraft();
+    });
   }
   hydrateInlineDraftsFromStore();
   const isInlineInputEl = (el) => !!(el?.dataset?.inlineInput);
@@ -28749,7 +28884,7 @@
       if (superInp) {
         superInp.value = idea;
         grow(superInp);
-        setMainComposerDraft(idea);
+        setMainComposerDraft(idea, { immediate: true });
         $("#super-composer")?._syncComposerUI?.();
         superInp.focus();
       }
@@ -31178,6 +31313,7 @@
     },
     beforeSend: () => {
       if (typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
+      if (typeof flushMainComposerDraft === "function") flushMainComposerDraft();
       const re = replyTo;
       const sc = view === "collie" ? viewScroller("collie") : null;
       const nearBot = !re?.entry || (!anchorWin && isCollieNearBottom(sc));
@@ -47735,7 +47871,7 @@
     img.src = src;
     if (!cached) watchImgDecode(img, k);
   }
-  const thumbLRULimit = () => (typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches) ? 60 : 120;
+  const thumbLRULimit = () => getViewportSnap().narrow ? 60 : 120;
   function touchThumbLRU(p) {
     if (!p || !thumbs.has(p)) return;
     const v = thumbs.get(p);
@@ -49331,8 +49467,9 @@
     return { rows, aligns };
   }
   function isMobileWrappedTable(card) {
-    if (typeof innerWidth !== "number" || innerWidth > 760) return false;
-    if (innerWidth <= 520 && card?.classList?.contains?.("has-status-stack")) return true;
+    const w = vpWidth();
+    if (w <= 0 || w > 760) return false;
+    if (w <= 520 && card?.classList?.contains?.("has-status-stack")) return true;
     const cols = Number(card?.getAttribute?.("data-cols") || card?.dataset?.cols || 0);
     return cols >= 1 && cols <= 3;
   }
@@ -49852,7 +49989,8 @@
     }
     // Touch/mobile tap on headerless table toggles its floating micro-actions; tapping outside dismisses.
     const floatHost = ev.target?.closest?.(".md-table-card");
-    const isTouchLike = typeof matchMedia === "function" && (matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches);
+    const vp = getViewportSnap();
+    const isTouchLike = vp.hoverNone || vp.pointerCoarse;
     if (floatHost && isTouchLike) {
       const sel = typeof window !== "undefined" && typeof window.getSelection === "function" ? String(window.getSelection() || "") : "";
       if (!sel && !ev.target?.closest?.("a, button")) {
@@ -51048,30 +51186,21 @@
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
   const NOTES_DOCK_FOOTPRINT = 284;
-  const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
-  const isOverlaySidebarViewport = () => {
-    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
-      return matchMedia("(max-width: 1000px)").matches && !matchMedia("(max-width: 760px)").matches;
-    }
-    return typeof innerWidth === "number" && innerWidth > 760 && innerWidth <= 1000;
-  };
-  const isDesktopDrawerViewport = () => {
-    if (innerWidth <= THREAD_DESKTOP_MIN) return false;
-    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
-      return matchMedia(DESKTOP_DRAWER_MQ).matches;
-    }
-    return true;
-  };
+  const expandedSideW = () => Math.max(268, Math.min(300, 108 + vpWidth() * 0.16));
+  const isOverlaySidebarViewport = () => getViewportSnap().overlaySide;
+  const isDesktopDrawerViewport = () => getViewportSnap().desktopDrawer;
   const currentSideW = () => {
-    if (innerWidth <= 760) return 0;
+    const w = vpWidth();
+    if (w <= 760) return 0;
     if (isOverlaySidebarViewport()) return SIDE_RAIL_W;
-    if (innerWidth > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
-    return $(".side")?.offsetWidth || expandedSideW();
+    if (w > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
+    return expandedSideW();
   };
   const resolvedPostSideW = (preSideW = -1) => {
-    if (innerWidth <= 760) return 0;
+    const w = vpWidth();
+    if (w <= 760) return 0;
     if (isOverlaySidebarViewport()) return SIDE_RAIL_W;
-    if (innerWidth > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
+    if (w > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
     if (typeof preSideW === "number" && preSideW > SIDE_RAIL_W + 1) return preSideW;
     return expandedSideW();
   };
@@ -51093,16 +51222,16 @@
   };
   const drawerAvail = (overrideSideW) => {
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
-    return Math.max(480, innerWidth - sideW);
+    return Math.max(480, vpWidth() - sideW);
   };
   const drawerDefaultW = (overrideSideW) => {
     const avail = drawerAvail(overrideSideW);
-    const std = Math.round(Math.min(540, Math.max(440, innerWidth * 0.34)));
+    const std = Math.round(Math.min(540, Math.max(440, vpWidth() * 0.34)));
     return Math.max(360, Math.min(std, avail - 340));
   };
   const drawerWideW = (overrideSideW) => {
     const avail = drawerAvail(overrideSideW);
-    const minMain = innerWidth >= 1400 ? 340 : 320;
+    const minMain = vpWidth() >= 1400 ? 340 : 320;
     const target = Math.round(avail * 0.50);
     const maxSafe = Math.max(480, avail - minMain);
     return Math.min(Math.max(540, target), maxSafe);
@@ -54230,6 +54359,7 @@
       setA("aria-label", ov && want ? tx("side.primaryNav", "主导航") : null);
     }
     appEl.classList.toggle("side-overlay-open", want);
+    if (want && booted && !document.hidden) setTimeout(() => { if (booted && !document.hidden && sideOverlayOpen) loadExternal({ minIntervalMs: 12000 }); }, 0);
     if (!want && typeof closeSidePluginsPop === "function") closeSidePluginsPop();
     if (!want && typeof closeHubSwitchPop === "function") closeHubSwitchPop();
     if (ov) syncSideToggleAria(!want);
@@ -54413,6 +54543,7 @@
       syncSideToggleAria(want);
     }
     if (prevCollapsed === want && !opts.force) return;
+    if (!want && !opts.skipPersist && booted && !document.hidden) setTimeout(() => { if (booted && !document.hidden && !sideCollapsed) loadExternal({ minIntervalMs: 12000 }); }, 0);
     if (typeof closeSidePluginsPop === "function") closeSidePluginsPop();
     if (typeof closeHubSwitchPop === "function") closeHubSwitchPop();
 
@@ -55005,17 +55136,15 @@
   var _collieShiftTimer = 0, _collieShiftEndCleanup = null;
 
   function isWideNotesViewport() {
-    if (innerWidth < NOTES_WIDE_MIN) return false;
-    if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches && (matchMedia("(max-width: 1279px)").matches || matchMedia("(hover: none)").matches || matchMedia("(pointer: coarse)").matches)) return false;
-    return true;
+    return getViewportSnap().wideNotes;
   }
   function isNotesDrawerMode() { return !isWideNotesViewport(); }
   function isNotebookExpanded() { return !!notesExpanded || isNotesDrawerMode(); }
-  function currentColW() { return Math.max(780, Math.min(880, 480 + innerWidth * (100 / 480))); }
+  function currentColW() { return Math.max(780, Math.min(880, 480 + vpWidth() * (100 / 480))); }
   function computeCollieShiftPx(reservePx = 280, overrideSideW) {
     if (reservePx <= 0) return 0;
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
-    const free = (Math.max(0, innerWidth - sideW) - currentColW()) / 2;
+    const free = (Math.max(0, vpWidth() - sideW) - currentColW()) / 2;
     return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
@@ -55053,7 +55182,7 @@
       colEl?.classList?.remove("is-collie-gliding", "is-notes-shifting");
       for (const el of els) el.style.transform = "";
     };
-    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = vpReducedMotion();
     if (!opts.immediate && !reduced && prevMode === nextMode && Math.abs(prevTarget - targetX) < 0.5 && wasActive) return;
     const changed = wasActive ? (prevMode !== nextMode || Math.abs(prevTarget - targetX) >= 0.5) : Math.abs(targetX - _collieShiftCur) >= 0.5;
     if (opts.immediate || prevMode === null || (prevMode === nextMode && Math.abs(prevTarget - targetX) < 0.5) || reduced || !els.length || !changed) {
@@ -55658,7 +55787,7 @@
   }
   function computeLeftNotesExitDx(sideShiftDx = 0) {
     const prevDrawerW = isDesktopDrawerViewport() ? (_lastDrawerW || drawerDefaultW(SIDE_RAIL_W)) : 0;
-    const prevStageW = Math.max(320, innerWidth - SIDE_RAIL_W - prevDrawerW);
+    const prevStageW = Math.max(320, vpWidth() - SIDE_RAIL_W - prevDrawerW);
     const prevLeft = Math.max(20, (prevStageW - NOTES_DOCK_FOOTPRINT - currentColW()) / 2);
     return sideShiftDx + (prevLeft - 16);
   }
@@ -55666,7 +55795,7 @@
     if (!notesPane) return;
     const prevPhase = _notesSlotPhase;
     clearNotesSlotMotion();
-    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = vpReducedMotion();
     if (reduced || !isWideNotesViewport()) return;
     const startEnter = (targetSide, delayed = false) => {
       if (!notesPane || notesPane.classList.contains("is-hidden")) { clearNotesSlotMotion(); return; }
@@ -55819,7 +55948,7 @@
           : -1);
     const dragMotion = notesPane._pendingDismissMotion || null;
     notesPane._pendingDismissMotion = null;
-    const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reducedMotion = vpReducedMotion();
     const slotSideSwapped = wideNotes && !drawerChanged && !wasHidden && wantOpen && (wasNotesLeft !== notesLeft);
     const leftHidingBySidebar = wideNotes && !drawerChanged && wasNotesLeft && !wasHidden && !wantOpen && !!opts.fromSidebar;
     const leftEnteringWithSideCollapse = wideNotes && !drawerChanged && wasHidden && wantOpen && notesLeft && (!!opts.fromSideCollapseRecall || (autoCollapseSide && !opts.fromDrawer));
@@ -55837,7 +55966,7 @@
         if (notesScrim) notesScrim.classList.add("is-drag-dismissing");
         applySheetDismissMotion(notesPane, notesScrim, dragMotion);
       }
-      const closeMs = dragMotion ? dragMotion.durationMs : (innerWidth <= 760 ? 200 : 195);
+      const closeMs = dragMotion ? dragMotion.durationMs : (vpWidth() <= 760 ? 200 : 195);
       const settleClose = (ev) => {
         if (ev && ev.target !== notesPane) return;
         if (ev && ev.propertyName && ev.propertyName !== "transform") return;
@@ -55862,10 +55991,10 @@
     if (wasHidden !== !wantOpen) {
       const openSettleMs = opts.fromDrawerClose ? 430 : (wideNotes ? 380 : 370);
       notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + openSettleMs : 0;
-      if (innerWidth <= 760 || (!wantOpen && !wideNotes)) {
+      if (vpWidth() <= 760 || (!wantOpen && !wideNotes)) {
         if (immediate || reducedMotion) { clearSheetWillChange(notesPane); if (notesScrim) clearSheetWillChange(notesScrim); }
         else {
-          const wcMs = !wantOpen ? ((dragMotion ? dragMotion.durationMs : (innerWidth <= 760 ? 200 : 195)) + 60) : 300;
+          const wcMs = !wantOpen ? ((dragMotion ? dragMotion.durationMs : (vpWidth() <= 760 ? 200 : 195)) + 60) : 300;
           promoteSheetWillChange(notesPane, "transform", wcMs);
           if (notesScrim) promoteSheetWillChange(notesScrim, "opacity", wcMs);
         }
@@ -67918,6 +68047,7 @@
     input.addEventListener("compositionend", syncAfterTextChange);
     if (opts.routerTyping) {
       input.addEventListener("blur", () => {
+        if (typeof flushMainComposerDraft === "function") flushMainComposerDraft();
         if (!String(input.value || "").trim() && !hasUploading()) pulseSuperTyping({ hasDraft: false, uploading: false });
       });
     }
@@ -69259,6 +69389,7 @@
   }
   let orientSettleUntil = 0, orientSyncRAF = 0, orientSyncTimer1 = 0, orientSyncTimer2 = 0;
   function setVH() {
+    refreshViewportSnap();
     const v = window.visualViewport, isN = narrow();
     const appEl = $("#app");
     const nextVHNum = Math.round(v ? v.height : innerHeight);
@@ -70038,9 +70169,20 @@
     loadIdentity();
     if (typeof loadUIPrefs === "function" && !uiPrefsSynced) loadUIPrefs();
     loadPeerAvatarMap();
-    // The hub answers the list from its own copy, so this is cheap.
+    // Poll external sessions / history only while visible and the sidebar (or ext view) is actually open.
+    const isExtPollVisible = () => {
+      if (view === "ext") return true;
+      const w = vpWidth();
+      if (w <= 760) return !document.body?.classList?.contains("show-main");
+      if (isOverlaySidebarViewport()) return !!sideOverlayOpen;
+      return !sideCollapsed && !$("#app")?.classList?.contains("side-collapsed");
+    };
     let tick = 0;
-    extTimer = setInterval(() => { if (isLoginVisible() || document.hidden) return; loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
+    extTimer = setInterval(() => {
+      if (isLoginVisible() || document.hidden || !isExtPollVisible()) return;
+      loadExternal();
+      if (++tick % 3 === 0) loadHistory();
+    }, 12000);
     offerLocalApp();
     if (pendingPeerInvite) {
       const rawInv = pendingPeerInvite;
@@ -70748,10 +70890,25 @@
     };
     const setOpenState = (container, btns, open, roving = false) => {
       if (!container) return;
-      container.classList?.toggle?.("is-open", !!open);
-      container.setAttribute?.("aria-hidden", open ? "false" : "true");
-      if ("inert" in container) container.inert = !open;
-      btns.forEach((b, i) => b.setAttribute?.("tabindex", !open ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0")));
+      const want = !!open;
+      const wantAria = want ? "false" : "true";
+      const curOpen = !!container.classList?.contains?.("is-open");
+      const curAria = container.getAttribute?.("aria-hidden");
+      const hasInert = "inert" in container;
+      const inertMatch = !hasInert || !!container.inert === !want;
+      let btnsOk = true;
+      for (let i = 0; i < btns.length; i++) {
+        const wantTab = !want ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0");
+        if (btns[i]?.getAttribute?.("tabindex") !== wantTab) { btnsOk = false; break; }
+      }
+      if (curOpen === want && curAria === wantAria && inertMatch && btnsOk) return;
+      if (curOpen !== want) container.classList?.toggle?.("is-open", want);
+      if (curAria !== wantAria) container.setAttribute?.("aria-hidden", wantAria);
+      if (hasInert && !!container.inert !== !want) container.inert = !want;
+      btns.forEach((b, i) => {
+        const wantTab = !want ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0");
+        if (b?.getAttribute?.("tabindex") !== wantTab) b.setAttribute?.("tabindex", wantTab);
+      });
     };
     const isAnyOpen = () => !!(pop?.classList?.contains("is-open") || mainBar?.classList?.contains("is-open") || tdBar?.classList?.contains("is-open"));
     const hideDesktopPop = () => setOpenState(pop, popBtns, false, true);
@@ -71129,8 +71286,10 @@
       if (!isTouchMode()) scheduleEval();
     }, { capture: true });
     document.addEventListener("keyup", (ev) => {
-      if (isTouchMode()) return;
       if (!ev || ev.key === "Escape") return;
+      const aeTag = document.activeElement?.tagName;
+      if ((aeTag === "INPUT" || aeTag === "TEXTAREA") && !isAnyOpen() && !activeTarget && !pendingTarget) return;
+      if (isTouchMode()) return;
       if (ev.key === "Shift" || ev.key.startsWith("Arrow") || ev.key === "Home" || ev.key === "End" || ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === "a")) {
         scheduleEval();
       }
@@ -71144,6 +71303,22 @@
       ev.preventDefault();
     });
     document.addEventListener("selectionchange", () => {
+      if (!isAnyOpen() && !activeTarget && !pendingTarget) {
+        const aeTag = document.activeElement?.tagName;
+        if (aeTag === "INPUT" || aeTag === "TEXTAREA") {
+          if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; }
+          if (evalRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(evalRAF); evalRAF = 0; }
+          if (dismissedKey) dismissedKey = "";
+          return;
+        }
+        const sel = window.getSelection?.();
+        if (!sel || sel.isCollapsed) {
+          if (touchTimer) { clearTimeout(touchTimer); touchTimer = 0; }
+          if (evalRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(evalRAF); evalRAF = 0; }
+          if (dismissedKey) dismissedKey = "";
+          return;
+        }
+      }
       if (isTouchMode()) {
         clearTimeout(touchTimer);
         touchTimer = 0;
@@ -71526,24 +71701,39 @@
 
   function closeSuperCiteSuggest(opts = null) {
     const wasOpen = citeSuggestState.open;
+    if (opts?.dismissAt != null) citeSuggestState.dismissedHashPos = opts.dismissAt;
+    if (opts?.clearDismiss) citeSuggestState.dismissedHashPos = -1;
+    if (!wasOpen) {
+      citeSuggestState.trigger = null;
+      if (citeSuggestState.activeMenuKind === "cite") citeSuggestState.activeMenuKind = "";
+      const pop = $("#cite-suggest");
+      if (pop && (!pop.hidden || pop.childNodes?.length)) {
+        if (!pop.hidden) pop.hidden = true;
+        if (pop.childNodes?.length) pop.replaceChildren?.();
+      }
+      const inp = $("#super-input");
+      if (inp) {
+        if (inp.getAttribute?.("aria-expanded") === "true") inp.setAttribute?.("aria-expanded", "false");
+        if (inp.getAttribute?.("aria-activedescendant") != null) inp.removeAttribute?.("aria-activedescendant");
+      }
+      return false;
+    }
     citeSuggestState.open = false;
     citeSuggestState.items = [];
     citeSuggestState.activeIdx = 0;
-    if (opts?.dismissAt != null) citeSuggestState.dismissedHashPos = opts.dismissAt;
-    if (opts?.clearDismiss) citeSuggestState.dismissedHashPos = -1;
     citeSuggestState.trigger = null;
     if (citeSuggestState.activeMenuKind === "cite") citeSuggestState.activeMenuKind = "";
     const pop = $("#cite-suggest");
     if (pop) {
-      pop.hidden = true;
-      pop.replaceChildren?.();
+      if (!pop.hidden) pop.hidden = true;
+      if (pop.childNodes?.length) pop.replaceChildren?.();
     }
     const inp = $("#super-input");
     if (inp) {
-      inp.setAttribute?.("aria-expanded", "false");
-      inp.removeAttribute?.("aria-activedescendant");
+      if (inp.getAttribute?.("aria-expanded") !== "false") inp.setAttribute?.("aria-expanded", "false");
+      if (inp.getAttribute?.("aria-activedescendant") != null) inp.removeAttribute?.("aria-activedescendant");
     }
-    return wasOpen;
+    return true;
   }
 
   function updateCiteSuggestActiveDOM(opts = null) {
@@ -71660,27 +71850,31 @@
     const inp = $("#super-input");
     if (!inp) return false;
     if (view !== "collie") {
-      closeSuperCiteSuggest({ clearDismiss: true });
+      if (citeSuggestState.open || citeSuggestState.dismissedHashPos !== -1) closeSuperCiteSuggest({ clearDismiss: true });
       return false;
     }
     const ime = inp._imeTracker;
     if (!opts?.force && (ime?.composing || superComposing)) {
       return isSuperCiteSuggestOpen();
     }
-    if (isCompetingSlashMenuOpen(inp)) {
-      closeSuperCiteSuggest();
+    const val = String(inp.value || "");
+    if (!val.includes("#")) {
+      if (citeSuggestState.open || citeSuggestState.dismissedHashPos !== -1) closeSuperCiteSuggest({ clearDismiss: true });
       return false;
     }
-    const val = String(inp.value || "");
     const caretStart = typeof inp.selectionStart === "number" ? inp.selectionStart : val.length;
     const caretEnd = typeof inp.selectionEnd === "number" ? inp.selectionEnd : caretStart;
     const trig = extractHashCiteTrigger(val, caretStart, caretEnd);
     if (!trig) {
-      closeSuperCiteSuggest({ clearDismiss: true });
+      if (citeSuggestState.open || citeSuggestState.dismissedHashPos !== -1) closeSuperCiteSuggest({ clearDismiss: true });
+      return false;
+    }
+    if (isCompetingSlashMenuOpen(inp)) {
+      if (citeSuggestState.open) closeSuperCiteSuggest();
       return false;
     }
     if (citeSuggestState.dismissedHashPos === trig.start) {
-      closeSuperCiteSuggest();
+      if (citeSuggestState.open) closeSuperCiteSuggest();
       return false;
     }
     citeSuggestState.dismissedHashPos = -1;

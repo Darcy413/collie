@@ -180,6 +180,8 @@ func cwdOf(pids []int) map[int]string {
 }
 
 // externalCache keeps discovery cheap when several viewers poll.
+const externalCacheTTL = 12 * time.Second
+
 type externalSnapshot struct {
 	at   time.Time
 	list []*External
@@ -198,10 +200,13 @@ func forgetExternalSessions() {
 
 // externalSessions finds interactive agents on this machine outside herdr.
 func (s *Server) externalSessions() []*External {
+	if cached := externalCache.snapshot.Load(); cached != nil && time.Since(cached.at) < externalCacheTTL {
+		return cached.list
+	}
 	externalCache.Lock()
 	defer externalCache.Unlock()
 	cached := externalCache.snapshot.Load()
-	if cached != nil && time.Since(cached.at) < 4*time.Second {
+	if cached != nil && time.Since(cached.at) < externalCacheTTL {
 		return cached.list
 	}
 	ps, err := listProcs()
