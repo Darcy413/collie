@@ -2861,6 +2861,32 @@ html.is-idle .td-wk-phrase {
 #v-collie .re.is-topic-bar:active .re-topic {
   opacity: .76;
 }
+/* Pure compositor micro-motion for clickable topic pills (hover tail nudge + subtle active press; zero ambient animation) */
+@media (prefers-reduced-motion: no-preference) {
+  #v-collie .re.is-topic-bar .re-tail {
+    transform: translateX(0);
+    transition: opacity .14s ease, color .14s ease, transform 140ms cubic-bezier(.22, 1, .36, 1);
+  }
+  #v-collie .re.is-topic-bar:is(:hover, :focus-visible) .re-tail {
+    transform: translateX(1.5px);
+  }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),
+  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill {
+    transition: background-color .14s ease, color .14s ease, transform 140ms cubic-bezier(.22, 1, .36, 1);
+  }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)):active,
+  #v-collie .re.is-topic-bar.is-topic-with-quote:active .re-topic-pill {
+    transform: scale(.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #v-collie .re.is-topic-bar .re-tail,
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),
+  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill {
+    transform: none;
+    transition: none;
+  }
+}
 #v-collie :is(.re-topic, .re-who):has(+ .re-snip) { flex: none; max-width: 10em; }
 #v-collie .re-snip { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .re-att-ico {
@@ -4125,7 +4151,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .say:hover, #v-collie .mine:hover,
 #v-collie .say:focus-within, #v-collie .mine:focus-within { z-index: 4; }
 #v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within):not(:has(.reply-inline.is-comment)) { z-index: auto; }
-#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }
+#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail, .re-topic-pill) { transition: none !important; }
 #v-collie .viewer.chatbg.is-scrolling .re-topic-dot { transition: none !important; }
 #v-collie .viewer.chatbg.is-scrolling :is(.msg-worker-row, .msg-worker-row .dl-chev, .event.is-dispatch, .event.is-dispatch .dl-chev) { transition: none !important; }
 #v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active),
