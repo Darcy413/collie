@@ -4,6 +4,67 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.4.17 (2026-12-23)
+
+### Highlights
+
+- **First-Screen Performance, Lazy Bundles & Multi-Tab Shared SSE (`internal/collie/{state_broadcaster.go,quota*.go,files.go,external.go,super.go,superapi.go}`, `web/{bundle.go,js/*,css/*}`, `docs/demo/`)**:
+  - Lazy-split the worker drawer (`/app-worker.js`), file viewer/lightbox (`/app-viewer.js`), devices panel (`/app-panels.js`), and quota UI (`/quota.css`, `/quota.js`) while keeping cold-boot quota rings (`2.1px` closest-side stroke) and alerts rendered immediately from server-projected trigger summaries, bringing first-screen 5-file gzip down to `839.96 KiB` (within the `840 KiB` budget).
+  - Shared same-origin SSE transport across browser tabs to prevent HTTP/1.1 6-connection starvation, added `entries_unchanged` / `workers_unchanged` / `workers_patch` / `pinned_unchanged` incremental SSE deltas, kept `/api/super` broadcaster caches hot under active churn, and added strong `ETag` + `304 Not Modified` caching for `/api/file?as=image`.
+  - Eliminated main composer typing and Chinese IME input lag, scroll/SSE layout thrashing, and topic drawer open loading jumps; deduplicated full historical worker expansion across `?workers=all` and `ended_worker_index`.
+- **Router Handover Safety, Harness Continuity & Load-Aware Multi-Node Dispatch (`internal/collie/{handover.go,super_router.go,super_delivery.go,super_worker_runtime.go,superapi_workers.go,superapi_timers.go,mem_guard.go,acp_bridge.go,pi_rpc_bridge.go,router_prompt.go}`)**:
+  - Settled the Router before dispatch to avoid racing compaction limits, added auto-compact safety headroom (`min(82%, -50K)`) with a configurable `272K` anti-rot soft cap and Codex `config.toml` limit lookup, and progressively decompressed `ROUTER.md` with clearer worker-delegation boundaries.
+  - Streamlined `--oneshot` settlement and post-hibernation continuity (`show --screen` structured transcript tail fallback and transparent `--resume` on `collie send`), stripped inherited `herdr` hook environment variables in bridged children, and hardened remote/bridge multimodal self-heal.
+  - Piggybacked per-node `effective_cpus` and `load1` metrics onto node memory snapshots, added `--machine auto` load-aware dispatch with cross-machine default `cwd` alignment, and added in-place `collie timer update` (`PATCH /api/super/timers/{id}`).
+- **Web UX, Notebook Progress/Artifacts & Topic Draft Protection (`internal/collie/{notebook.go,notebook_artifacts.go,super_topics.go,super_topic_paging.go,approval.go}`, `web/{js/*,css/*,i18n.js}`, `docs/demo/`)**:
+  - Refined the topbar Router popover with a same-shell focused "Troubleshooting & maintenance" sub-view, empty collapsed icon rail with topbar running-tasks expansion, balanced left-slot Notebook layout with persisted expand state, and unified topic artifacts, task phases, and a `sync-progress` action.
+  - Preserved per-topic drafts, pending attachments, and reply targets across topic switches, rendered inline attachments inside decision receipts, supported safe basic Markdown in peer event details, isolated approval scopes during auto-supersede, and closed topic attribution loops to prevent cross-topic spawn crosstalk.
+
+### Features
+
+- **Load-Aware Multi-Node Dispatch & Node CPU/Load Metrics**: piggyback per-node `effective_cpus` (respecting Linux cgroup v2/v1 CPU quotas) and `load1` onto `GET /api/node/memory` snapshots, show machine load metrics and `@<machine>` tags in `collie list`, support `--machine auto` / `worker_machine: "auto"` load-aware dispatch with concurrent burst tie-breaking, and align omitted default `cwd` across machines (`e7619082`).
+- **In-Place Timer Update (`collie timer update`)**: add `PATCH /api/super/timers/{id}` and `collie timer update <id>` to update `--spec`, `--text`, `--topic`, `--to`, `--thread`, `--check-cmd`, and `enabled` in place while preserving timer ID and history (`00746f75`).
+- **Notebook Progress Anchoring, Task Phases & Unified Topic Artifacts**: anchor latest progress in Notebook/drawer views, surface structured task phases (`done`/`doing`/`total`/`current`/`phases`), unify topic artifacts across entries and tasks, and add a one-click `sync-progress` action (`f2c7b8a7`).
+- **Balanced Left-Slot Notebook, Empty Collapsed Rail & Popover Maintenance Sub-View**: persist Notebook expand state and left-slot preference in `localStorage` with right-by-default placement that shifts to a balanced 3-gutter left slot when right drawers open (`d7f0f880`, `d81a7f21`, `b23c044e`, `bdb0023d`, `45953864`, `11dd7564`, `66e24d39`); empty the collapsed icon rail and expand the sidebar from the topbar running-tasks status (`c7584351`, `1094cd32`); add a jump-to-latest button in the topic drawer (`ad79a1d6`), compositor-only topic pill micro-motion (`a0034c97`), and a same-shell focused "Troubleshooting & maintenance" sub-view in the topbar Router popover (`e3282eb8`).
+- **Peer Event Basic Markdown & Router Prompt Refinement**: render peer event detail bodies with safe basic Markdown (`ec679101`), progressively decompress `ROUTER.md` with clearer worker delegation, grounding, fast handoff triage, and ready-topic reply prioritization (`8d8bbc3e`, `a844eecf`, `e04eae48`, `2ba72a0a`).
+
+### Bug Fixes
+
+- **Router Handover Headroom, Settle-Before-Dispatch & Oneshot Continuity**: add safe auto-compact headroom (`min(82%, -50K)`), a configurable `272K` anti-rot soft cap, and Codex `config.toml` limit lookup (`7ebb0efc`); settle idle Router before dispatch so burst traffic cannot starve handover, tag non-blocked oneshot worker reports, add owner-gated transcript tail fallback to `show --screen`, transparently resume hibernated workers in `collie send`, and harden remote/bridge multimodal self-heal (`d0d4fde7`).
+- **Bridge Isolation, Oneshot Settle & Dream/Router Matching**: strip inherited `herdr` hook environment variables in bridged children and harden idle nudge recovery (`218843c5`), recognize Codex app-server daemon helpers and ACP/RPC launcher chains so oneshot workers settle cleanly (`bfb3f306`, `00746f75`), split Dream chat vs. routine event budgets dynamically, and tighten Router error pattern matching against Chinese prose and `error=0`/`error=null` (`00746f75`).
+- **Topic Attribution & Approval Scope Isolation**: lock reply/spawn topic inheritance and guard CLI topic overwrites to prevent cross-topic spawn crosstalk (`9746a5fd`, `9d017ee9`, `df11be4d`), and isolate approval scopes during auto-supersede (`4be03fda`).
+- **Topic Draft Persistence, Hidden Anchor Jumps & Decision Receipts**: preserve per-topic drafts, pending attachments, and reply targets across topic switches (`177f31f2`); resolve hidden worker report anchors and cross-view cite jumps via `GET /api/super/earlier?anchor=...` (`b1eb9ca6`); render inline attachments inside in-place decision receipts (`c84cb1fb`); and surface direct terminal entry when the Router is blocked without an ask card (`ee4f0f84`).
+- **Cold-Boot Quota Rings, Sidebar Worker Search & Mobile Polish**: render cold-boot quota triggers/rings (`2.1px` closest-side stroke) from SSE summaries without eagerly loading quota bundles (`f07c5196`, `829ee2f3`), add auto-fetch and frameless "Load full history" expansion for truncated sidebar worker lists with name-level deduplication (`f07c5196`, `05b6d4c1`), and fix mobile quote spacing, active timeline capsule headlines, live worker immutable `created_at`, default chat view on Collie/worker sessions, and numeric/currency metric delta classification (`f07c5196`, `00311c11`, `72ac2971`, `acbff76a`, `9e245890`).
+- **Markdown Nested Fences, Resiliency & Auth Normalization**: harden nested Markdown code fences inside `<details>` and non-streaming EOF handling (`ef586a30`, `2509e4c2`, `0ac41cee`), absorb Hub restart blips with sanitized disconnect toasts and broken thumbnail auto-heal (`b9ac6643`), normalize gateway auth challenges with synced resume reload (`9c33a068`), dedupe keyless toasts and ignore external image URLs in path scans (`7828d717`), eliminate topic drawer open loading jumps (`5211f285`), and hoist `thumbBtn` to satisfy the TDZ boot guard (`bd31dcb1`).
+
+### Performance & Refactors
+
+- **First-Screen Lazy Bundle Splitting & Caching**: split worker drawer (`/app-worker.js`), file viewer/lightbox (`/app-viewer.js`), devices panel and inbox helpers (`/app-panels.js`), and quota UI (`/quota.css`, `/quota.js`) into on-demand lazy bundles, omit empty `/custom.css` SSR tags, version `/icon.svg` and `/vendor/*` asset URLs, add strong `ETag` + `304` handling for `/api/file?as=image`, deduplicate hover-prefetch transcript fetches, and trim `ended_worker_index` wire payloads (`fc876a29`, `ba309ce9`, `f0170723`, `e3282eb8`).
+- **Multi-Tab Shared SSE & Incremental Delta Slimming**: share a single same-origin SSE connection across browser tabs to prevent HTTP/1.1 6-connection starvation (`f19dc136`, `a0b9376e`), keep `/api/super` broadcaster caches hot under active churn (`839530a1`), and emit incremental `entries_unchanged`, `workers_unchanged`, `workers_patch`, and `pinned_unchanged` SSE deltas (`839530a1`, `2f254ea7`).
+- **Main Composer Responsiveness, Layout-Thrash & Hub Lock Contention Cuts**: eliminate main composer typing and Chinese IME lag (`9a57d707`), batch viewport reads/DOM writes and eliminate scroll/SSE layout thrashing plus idle 60 Hz style recalculations (`231dfbb5`, `2f254ea7`, `46a58d0f`), and reduce Hub hot-path lock contention, idle handover DB polls, plugin rescans, and watchdog regex passes (`0e05bf4a`, `231dfbb5`).
+
+### Client / API Changes
+
+- **SSE `quota` event (`QuotaSnapshot`) — additive, backward compatible**: adds optional `trigger` and `dispatch_trigger` (`QuotaTriggerSummary`) fields so clients can render cold-boot quota rings and alerts without eagerly loading quota detail assets.
+- **Incremental SSE `super` events (`GET /api/events`) — additive, backward compatible**: may include optional `entries_unchanged: true`, `workers_unchanged: true`, `workers_patch: Worker[]`, `pinned_unchanged: true`, and `ended_worker_index_unchanged: true` when omitting unchanged arrays. REST `GET /api/super`, initial SSE frames, and post-reconnect frames continue sending full arrays.
+- **`GET /api/super` — additive / slimmed default index**: adds optional `ended_workers_truncated` (`bool`), `ended_workers_total` (`int`), and `ended_workers_omitted` (`int`) fields; `ended_worker_index` entries now omit redundant `ended` / `session_key` fields, encode `created_at` / `ended_at` as Unix seconds, and cap default length to `120` (pass `?workers=all` for full history).
+- **`GET /api/super/earlier` — additive, backward compatible**: supports `?anchor=<entry_id>` windowing and returns `resolved_id`, `has_older`, `has_newer`, `oldest_id`, and `newest_id` to resolve hidden worker report anchors and cross-view jumps.
+- **`POST /api/super/send` & `GET /api/super/show/{id}` — additive, backward compatible**:
+  - `POST /api/super/send` transparently resumes hibernated workers with a saved session (`202` with `resumed: true`, `409` on concurrent resume conflict); worker names now allow up to `64` characters.
+  - `GET /api/super/show/{id}` with `?screen=1` / `?with_screen=1` falls back to local structured transcript tails for ended (`done`/`gone`/`idle`) workers (owner-gated).
+- **`POST /api/agents` & `GET /api/agent-plugins` — additive, backward compatible**: `POST /api/agents` accepts optional `bypass` (`bool`, default `false`); `GET /api/agent-plugins` exposes optional `supports_effort` (`bool`).
+- **`PATCH /api/super/timers/{id}` — new endpoint**: supports in-place updates of `spec`, `text`, `thread`, `target`, `topic`, `check_cmd` (local Hub master-token callers only), and `enabled` (CLI: `collie timer update <id>`).
+- **`GET/POST /api/super/settings`, `POST /api/super/spawn` & `GET /api/node/memory` — additive, backward compatible**:
+  - `GET/POST /api/super/settings` accepts optional `rotate_max_tokens` (`int`, `0`=default `272K`, `-1`=disable, `>0`=custom) and `worker_machine: "auto"`.
+  - `POST /api/super/spawn` supports `machine: "auto"` (echoing the chosen `machine` in response JSON) and optional `cwd_created_empty: true` when a missing remote default directory is created.
+  - `GET /api/node/memory` snapshots add optional `effective_cpus` (`int`), `load1` (`float64`), and `load1_sampled` (`bool`) fields.
+- **`GET /api/super/notebook` & topic views — additive, backward compatible**: task progress views add optional `task_id`, `file_path`, `done`, `doing`, `total`, `current`, and `phases` fields; topic views add optional `artifacts` (`kind`, `path`, `url`, `ext`, `topic`, `root_id`).
+- **`GET /api/file?as=image` & `GET /api/external` — caching improvements**: `/api/file?as=image` adds strong `ETag`, `Cache-Control: private, max-age=300, must-revalidate`, and `304 Not Modified` handling (non-image responses remain `no-store`); `/api/external` server-side discovery cache TTL increased from `4s` to `12s` with no wire schema changes.
+- **Web lazy bundles**: added `/app-worker.js`, `/app-viewer.js`, and lazy `/quota.css` + `/quota.js` (non-breaking for API clients).
+- **Breaking changes**: None.
+
+---
+
 ## v0.4.16 (2026-12-21)
 
 ### Highlights
