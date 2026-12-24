@@ -2705,52 +2705,45 @@
     kbFlipTimer = setTimeout(() => clearKbFlip({ flushVH: true }), KB_FLIP_MS + 70);
   }
   function readKbFlipPlan(deltaH, pinInfo) {
-    if (document.activeElement?.id === "recent-find-input") return null;
+    // Keep the topic composer in flow as its header and viewport resize.
+    if (activeThreadRoot || document.activeElement?.id === "recent-find-input") return null;
     const deltaPx = Math.min(Math.abs(deltaH), KB_FLIP_MAX_DELTA);
     const dir = deltaH > 0 ? 1 : -1;
     const bars = [];
     let scroller = null;
-    const pushVis = (arr, el) => {
-      if (el && el.style && !el.hidden && el.offsetParent) arr.push(el);
+    const pushVis = (el) => {
+      if (el?.style && !el.hidden && el.offsetParent) bars.push(el);
     };
-    if (activeThreadRoot) {
-      if (tdDrawer?.classList?.contains("is-sheet-opening")) return null;
-      pushVis(bars, $("#td-composer"));
-      scroller = $("#td-body");
-    } else if (activeWorkerKey) {
+    if (activeWorkerKey) {
       if (wdDrawer?.classList?.contains("is-sheet-opening")) return null;
       const wdComp = $("#wd-composer");
-      if (wdComp && !wdComp.hidden) pushVis(bars, wdComp);
-      else pushVis(bars, $("#wd-peek-foot"));
+      pushVis(wdComp && !wdComp.hidden ? wdComp : $("#wd-peek-foot"));
     } else if (view === "collie") {
-      pushVis(bars, $("#super-composer"));
+      pushVis($("#super-composer"));
       scroller = $("#super-thread")?.parentElement || null;
     } else if (view === "ext") {
-      pushVis(bars, $("#x-composer"));
-      pushVis(bars, $("#v-ext")?.querySelector?.(".ext-bar"));
+      pushVis($("#x-composer"));
+      pushVis($("#v-ext")?.querySelector?.(".ext-bar"));
       scroller = $("#x-thread")?.parentElement || null;
     } else if (view === "pane") {
-      pushVis(bars, $("#composer"));
+      pushVis($("#composer"));
       const keysEl = $("#keys");
-      if (keysEl && curMode() === "screen") pushVis(bars, keysEl);
+      if (keysEl && curMode() === "screen") pushVis(keysEl);
     }
     let contentShiftPx = 0;
     let pinScrollTop = -1;
     let barStartY = dir > 0 ? -deltaPx : deltaPx;
-    const midOpenReversal = dir > 0 && kbFlipDir < 0 && kbFlipScrollerMargin && scroller && scroller === kbFlipScroller;
-    if (scroller && scroller.style && scroller.offsetParent) {
-      if (midOpenReversal) {
-        // Mid-open dismiss: reverse smoothly from current visual Y.
-        contentShiftPx = Math.min(Math.abs(kbFlipScrollerCurY), deltaPx);
-        barStartY = Math.min(0, -deltaPx + kbFlipBarCurY);
-      } else if (dir > 0) {
-        // Keyboard dismiss: compute scrollTop clamp delta without mutating it.
-        const oldSH = scroller.scrollHeight;
-        const oldCH = scroller.clientHeight;
-        const oldST = scroller.scrollTop;
-        const newMaxST = Math.max(0, oldSH - (oldCH + deltaH));
-        const clampedST = Math.min(oldST, newMaxST);
-        contentShiftPx = Math.min(Math.max(0, oldST - clampedST), deltaPx);
+    if (scroller?.style && scroller.offsetParent) {
+      if (dir > 0) {
+        if (kbFlipDir < 0 && kbFlipScrollerMargin && scroller === kbFlipScroller) {
+          // Mid-open dismiss: reverse smoothly from current visual Y.
+          contentShiftPx = Math.abs(kbFlipScrollerCurY);
+          barStartY = Math.min(0, -deltaPx + kbFlipBarCurY);
+        } else {
+          // Keyboard dismiss: compute scrollTop clamp delta without mutating it.
+          const newMaxST = Math.max(0, scroller.scrollHeight - (scroller.clientHeight + deltaH));
+          contentShiftPx = scroller.scrollTop - newMaxST;
+        }
       } else if (pinInfo.has(scroller)) {
         // Hold pre-shrink height, GPU-glide up, then commit scrollTop.
         const { sh: oldSH, ch: oldCH, st: oldST } = pinInfo.get(scroller);
@@ -2763,12 +2756,14 @@
           }
           if (childBottom > 0) contentH = childBottom;
         }
-        const newCH = Math.max(0, oldCH - Math.abs(deltaH));
+        const newCH = Math.max(0, oldCH + deltaH);
         const newMaxST = Math.max(0, contentH - newCH);
-        contentShiftPx = Math.min(Math.max(0, newMaxST - oldST), deltaPx);
+        contentShiftPx = newMaxST - oldST;
         pinScrollTop = newMaxST;
       }
     }
+    // Cap shifts at the keyboard delta; discard shifts smaller than 2px.
+    contentShiftPx = Math.min(contentShiftPx, deltaPx);
     if (contentShiftPx < 2) {
       scroller = null;
       contentShiftPx = 0;
@@ -2937,6 +2932,7 @@
         if (appEl?.style) {
           appEl.style.height = targetH + "px";
           appEl.style.setProperty("--vtop", "0px");
+          appEl.classList?.toggle?.("is-thread-compact", targetH <= 480);
         }
         lastVH = targetH + "px";
         lastVHNum = targetH;
@@ -3372,6 +3368,7 @@
     if (vhChanged || widthChanged || modeChg) clearKbFlip({ deferPin: true });
     lastNarrow = isN; lastVWNum = nextVWNum; lastFH = fh; lastBaseH = nextBaseH; lastSideLockH = nextSideLockH; lastKI = ki; lastKT = kt;
     lastKbBottom = nextKbBottom;
+    appEl?.classList?.toggle?.("is-thread-compact", isN && (nextIsKbOpen || visH <= 480));
     if (kbOpenChg) {
       lastIsKbOpen = nextIsKbOpen;
       appEl?.classList?.toggle?.("is-kb-open", nextIsKbOpen);

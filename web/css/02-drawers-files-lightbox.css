@@ -2375,6 +2375,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   :root[data-theme="dark"] .worker-scrim { background: rgba(0, 0, 0, .62); }
   .side-drawer,
   .filepane,
+  .threadpane,
   .workerpane {
     position: fixed; top: auto; left: 0; right: 0; bottom: 0; z-index: var(--z-sheet);
     width: 100%; max-width: 100%;
@@ -2388,19 +2389,12 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
     will-change: auto;
     transition: transform 200ms cubic-bezier(.36, 0, .66, 1);
   }
-  .threadpane {
-    position: fixed; top: auto; left: 0; right: 0; bottom: 0; z-index: var(--z-sheet);
-    width: 100%; max-width: 100%;
-    height: min(calc(var(--vh) * 0.92), calc(var(--vh) - max(36px, env(safe-area-inset-top) + 10px)));
-    border-left: 0; border-top: 1px solid var(--line-2); border-radius: 20px 20px 0 0;
-    box-shadow: 0 -2px 12px rgba(0, 0, 0, .08);
-    contain: layout style;
-    overscroll-behavior: contain;
-    pointer-events: none;
-    transform: translate3d(0, 100%, 0);
-    will-change: auto;
-    transition: transform 200ms cubic-bezier(.36, 0, .66, 1);
-  }
+  .app.is-thread-compact .threadpane { height: var(--vh); }
+  .is-thread-compact :is(.td-meta:not(.is-rename-err), .td-urgent-hint, .td-progress, .td-workers, .td-artifacts) { display: none; }
+  .is-thread-compact .td-handle { height: max(16px, env(safe-area-inset-top)); padding: 0; }
+  .is-thread-compact .td-head { padding-block: 2px; }
+  .is-thread-compact .td-body { padding-block: 8px; }
+  .is-thread-compact .td-files { max-height: 44px; }
   .side-drawer.is-sheet-prep {
     transform: translate3d(0, 100%, 0) !important;
     transition: none !important;

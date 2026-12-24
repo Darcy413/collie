@@ -303,6 +303,7 @@ const probe =
   "  getNarrowBaseH: () => narrowBaseH,\n" +
   "  getLastIsKbOpen: () => lastIsKbOpen,\n" +
   "  setView: (v) => { view = v; },\n" +
+  "  setTopic: (id) => { activeThreadRoot = id; }, readKbFlipPlan,\n" +
   "};\n";
 const patched = appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n");
 vm.runInNewContext(patched, ctx, { filename: "web/app.js" });
@@ -483,6 +484,34 @@ fakeVV.dispatch("resize");
 flushRAF();
 assert.equal(appEl.classList.contains("is-kb-open"), true, "iOS Safari vv-only shrink sets .is-kb-open");
 assert.equal(appEl.style.height, "556px", "iOS Safari vv-only sets #app height=556px");
+
+// The topic sheet must settle against the live visual viewport, including Safari's focus pan.
+const tdInput = getEl("#td-input");
+getEl("#thread-drawer").hidden = false;
+T.setTopic("e1");
+tdInput.focus();
+assert.equal(T.readKbFlipPlan(-356, new Map()), null, "no FLIP may translate the topic composer into the keyboard");
+assert.equal(appEl.classList.contains("is-thread-compact"), true, "keyboard compacts the topic even above the short-height cutoff");
+fakeVV.height = 420; fakeVV.offsetTop = 32;
+fakeVV.dispatch("resize");
+flushRAF();
+assert.equal(getEl("#thread-drawer").style.getPropertyValue("--vh"), "420px");
+assert.equal(appEl.style.getPropertyValue("--vtop"), "32px");
+
+fakeVV.height = 912; fakeVV.offsetTop = 0;
+fakeVV.dispatch("resize");
+flushRAF();
+assert.equal(appEl.classList.contains("is-thread-compact"), false, "restore metadata even if the input keeps focus");
+assert.equal(doc.activeElement, tdInput);
+
+tdInput.blur();
+ctx.innerWidth = 667; ctx.innerHeight = 420; fakeVV.width = 667; fakeVV.height = 420;
+T.setVH();
+assert.equal(appEl.classList.contains("is-kb-open"), false);
+assert.equal(appEl.classList.contains("is-thread-compact"), true, "short mobile viewport compacts without a keyboard");
+ctx.innerWidth = 1440; fakeVV.width = 1440;
+T.setVH();
+assert.equal(appEl.classList.contains("is-thread-compact"), false, "desktop does not use mobile compact layout");
 
 console.log("OK: mobile keyboard narrowBaseH & iPad regression verified");
 `
